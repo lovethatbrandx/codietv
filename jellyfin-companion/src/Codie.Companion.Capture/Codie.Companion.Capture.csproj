@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Codie.Companion.Capture</RootNamespace>
+    <AssemblyName>Codie.Companion.Capture</AssemblyName>
+    <Description>Frame extraction and subtitle window extraction/parsing. No Jellyfin types (STRUCTURE.md §3.2).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Codie.Companion.Capture.Tests" />
+  </ItemGroup>
+
+</Project>

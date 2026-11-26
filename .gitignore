@@ -1,0 +1,20 @@
+# Third-party source dumps (reference only, not our work)
+CodieGameBuddySource-0.1.21/
+codie_stream_play/
+twitter_read_play/
+
+# Build artifacts
+bin/
+obj/
+dist/
+*.zip
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
+
+# Logs (device logs may contain network details — keep local)
+*.log

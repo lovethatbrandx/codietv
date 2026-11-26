@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Codie.BringUp</RootNamespace>
+    <AssemblyName>Codie.BringUp</AssemblyName>
+    <Description>Device bring-up harness: pairing, capability probes, chat turns, executor WS dial, multipart signing probe (docs/BRINGUP.md).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Codie.Code27\Codie.Code27.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Codie.BringUp.Tests" />
+  </ItemGroup>
+
+</Project>

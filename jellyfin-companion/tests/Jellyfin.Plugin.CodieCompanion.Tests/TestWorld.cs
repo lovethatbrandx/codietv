@@ -1,0 +1,372 @@
+using System.Net;
+using System.Text;
+using Codie.Companion.Capture;
+using Codie.Companion.Capture.Subtitles;
+using Codie.Companion.Reactions;
+using Jellyfin.Plugin.CodieCompanion.Config;
+using Jellyfin.Plugin.CodieCompanion.Device;
+using Jellyfin.Plugin.CodieCompanion.Playback;
+using Jellyfin.Plugin.CodieCompanion.Reactions;
+using Jellyfin.Plugin.CodieCompanion.Status;
+using MediaBrowser.Controller.Entities.Movies;
+using Xunit;
+
+namespace Jellyfin.Plugin.CodieCompanion.Tests;
+
+/// <summary>Mutable IConfigSource double: tests flip fields and raise Changed directly.</summary>
+internal sealed class FakeConfigSource : IConfigSource
+{
+    public PluginConfiguration Current { get; set; } = new();
+
+    public int SaveCount { get; private set; }
+
+    public void Save(PluginConfiguration configuration)
+    {
+        SaveCount++;
+        Current = configuration;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public event EventHandler? Changed;
+
+    public void RaiseChanged() => Changed?.Invoke(this, EventArgs.Empty);
+}
+
+/// <summary>
+/// Canned HttpMessageHandler for the Code27 transports: route by (method, path fragment),
+/// record every request, optionally throw transport failures. No socket ever opens.
+/// </summary>
+internal sealed class CannedDeviceHandler : HttpMessageHandler
+{
+    private readonly List<(string Method, string Fragment, Func<HttpRequestMessage, HttpResponseMessage> Responder)> _routes = new();
+    private readonly List<(string Method, string Uri, string Body)> _requests = new();
+
+    public IReadOnlyList<(string Method, string Uri, string Body)> Requests => _requests;
+
+    public int RequestCount => _requests.Count;
+
+    public CannedDeviceHandler Respond(string method, string pathFragment, string json, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        _routes.Add((method, pathFragment, _ => Json(status, json)));
+        return this;
+    }
+
+    public CannedDeviceHandler Respond(string method, string pathFragment, Func<HttpRequestMessage, HttpResponseMessage> responder)
+    {
+        _routes.Add((method, pathFragment, responder));
+        return this;
+    }
+
+    /// <summary>Throw a transport failure for matching requests (network error simulation).</summary>
+    public CannedDeviceHandler Fail(string method, string pathFragment)
+    {
+        _routes.Add((method, pathFragment, _ => throw new HttpRequestException("canned network failure")));
+        return this;
+    }
+
+    public bool Saw(string method, string pathFragment)
+        => _requests.Any(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
+            && r.Uri.Contains(pathFragment, StringComparison.OrdinalIgnoreCase));
+
+    public int Count(string method, string pathFragment)
+        => _requests.Count(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
+            && r.Uri.Contains(pathFragment, StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        byte[] bytes = request.Content is null
+            ? Array.Empty<byte>()
+            : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+        string body = Encoding.UTF8.GetString(bytes);
+        _requests.Add((request.Method.Method, request.RequestUri!.ToString(), body));
+
+        string path = request.RequestUri!.AbsolutePath;
+        foreach ((string method, string fragment, Func<HttpRequestMessage, HttpResponseMessage> responder) in _routes)
+        {
+            if (string.Equals(method, request.Method.Method, StringComparison.OrdinalIgnoreCase)
+                && path.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+            {
+                return responder(request);
+            }
+        }
+
+        // Default: a well-formed success envelope so unscripted calls do not crash flows.
+        return Json(HttpStatusCode.OK, "{\"success\":true,\"data\":{}}");
+    }
+
+    public static HttpResponseMessage Json(HttpStatusCode status, string json)
+        => new(status)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+}
+
+/// <summary>Frame extractor double: counts extractions, returns per-call marker bytes.</summary>
+internal sealed class FakeFrameExtractor : IFrameExtractor
+{
+    public int ExtractCount { get; private set; }
+
+    public bool ThrowOnNext { get; set; }
+
+    public Task<FrameGrab> ExtractAsync(MediaSourceRef source, TimeSpan position, FrameOptions options, CancellationToken cancellationToken)
+    {
+        ExtractCount++;
+        if (ThrowOnNext)
+        {
+            ThrowOnNext = false;
+            throw new InvalidOperationException("canned ffmpeg failure");
+        }
+
+        return Task.FromResult(new FrameGrab
+        {
+            Jpeg = new byte[] { (byte)ExtractCount, 0xFF, 0xD8, 0xFF },
+            Width = 640,
+            Height = 360,
+            Position = position,
+        });
+    }
+}
+
+/// <summary>Subtitle window double: every query returns the preset window.</summary>
+internal sealed class FakeSubtitleProvider : ISubtitleWindowProvider
+{
+    public int QueryCount { get; private set; }
+
+    /// <summary>Default: NoSubtitleFound → Q18 maps it to frame-only (null).</summary>
+    public SubtitleWindow Window { get; set; } = SubtitleWindow.None;
+
+    public Exception? ThrowOnQuery { get; set; }
+
+    public Task<SubtitleWindow> GetWindowAsync(MediaSourceRef source, TimeSpan position, SubtitleWindowOptions options, CancellationToken cancellationToken)
+    {
+        QueryCount++;
+        if (ThrowOnQuery is not null)
+        {
+            throw ThrowOnQuery;
+        }
+
+        return Task.FromResult(Window);
+    }
+}
+
+/// <summary>Sink double: records every submitted request.</summary>
+internal sealed class RecordingSink : IReactionSink
+{
+    public List<ReactionRequest> Requests { get; } = new();
+
+    public Func<ReactionRequest, ReactionOutcome>? OnSubmit { get; set; }
+
+    public Task<ReactionOutcome> SubmitAsync(ReactionRequest request, CancellationToken cancellationToken)
+    {
+        Requests.Add(request);
+        ReactionOutcome outcome = OnSubmit?.Invoke(request) ?? new ReactionOutcome
+        {
+            RequestId = request.RequestId,
+            State = ReactionTurnState.Completed,
+            AssistantText = "test-line",
+        };
+        return Task.FromResult(outcome);
+    }
+}
+
+/// <summary>Context-feed double: records PUTs and clears.</summary>
+internal sealed class RecordingFeed : IConversationContextFeed
+{
+    public List<(FrameGrab Frame, string Text, long TtlMs)> Puts { get; } = new();
+
+    public int ClearCount { get; private set; }
+
+    public Exception? ThrowOnPut { get; set; }
+
+    public Task PutAsync(FrameGrab frame, string text, long ttlMs, CancellationToken cancellationToken)
+    {
+        if (ThrowOnPut is not null)
+        {
+            throw ThrowOnPut;
+        }
+
+        Puts.Add((frame, text, ttlMs));
+        return Task.CompletedTask;
+    }
+
+    public Task ClearAsync(CancellationToken cancellationToken)
+    {
+        ClearCount++;
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Device gate double with a settable verdict.</summary>
+internal sealed class FakeGate : IDeviceGate
+{
+    public DeviceGateVerdict Verdict { get; set; } = DeviceGateVerdict.Available;
+
+    public int EvaluateCount { get; private set; }
+
+    public Task<DeviceGateVerdict> EvaluateAsync(CancellationToken cancellationToken)
+    {
+        EvaluateCount++;
+        return Task.FromResult(Verdict);
+    }
+}
+
+/// <summary>Resolver double with a preset MediaSourceRef.</summary>
+internal sealed class FakeResolver : IMediaSourceResolver
+{
+    public MediaSourceRef? Source { get; set; } = new()
+    {
+        Path = "/media/Test Movie.mkv",
+        Container = "mkv",
+        Duration = TimeSpan.FromMinutes(100),
+    };
+
+    public int ResolveCount { get; private set; }
+
+    public MediaSourceRef? Resolve(MediaBrowser.Controller.Entities.BaseItem item, string? mediaSourceId)
+    {
+        ResolveCount++;
+        return Source;
+    }
+}
+
+/// <summary>Deterministic clock: tests advance it explicitly.</summary>
+internal sealed class FixedClock : IClock
+{
+    public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 24, 12, 0, 0, TimeSpan.Zero);
+
+    public void Advance(TimeSpan by) => UtcNow += by;
+}
+
+/// <summary>ICaptureLogger double that records warnings (Q18 pins).</summary>
+internal sealed class RecordingCaptureLogger : ICaptureLogger
+{
+    public List<string> Warnings { get; } = new();
+
+    public void Warn(string message) => Warnings.Add(message);
+}
+
+/// <summary>
+/// A whole coordinator pipeline over fakes: real registry/status/coordinator/cadence,
+/// canned device HTTP, no sockets, no host.
+/// </summary>
+internal sealed class CoordinatorWorld : IDisposable
+{
+    public CoordinatorWorld(Action<PluginConfiguration>? configure = null, bool paired = false)
+    {
+        Config = new FakeConfigSource
+        {
+            Current = new PluginConfiguration
+            {
+                DeviceBaseUrl = paired ? "http://127.0.0.1:8081" : string.Empty,
+                LocalSecret = paired ? "secret" : string.Empty,
+                UserId = paired ? "user-1" : string.Empty,
+                LocalSessionId = paired ? "session-1" : string.Empty,
+            },
+        };
+        configure?.Invoke(Config.Current);
+
+        Http = new CannedDeviceHandler();
+        Factory = new DeviceClientFactory(Config, Http);
+        Registry = new WatchLogRegistry();
+        Signal = new SessionStateSignal();
+        Status = new RuntimeStatusPublisher();
+        Clock = new FixedClock();
+        Frames = new FakeFrameExtractor();
+        Subtitles = new FakeSubtitleProvider();
+        Sink = new RecordingSink();
+        Feed = new RecordingFeed();
+        Gate = new FakeGate();
+        Resolver = new FakeResolver();
+        Lock = new TurnLock();
+        Cadence = new ConfigCadencePolicy(() => Config.Current);
+
+        Coordinator = new WatchCoordinator(
+            Registry,
+            Signal,
+            Status,
+            Config,
+            Subtitles,
+            Frames,
+            Sink,
+            Feed,
+            Gate,
+            Cadence,
+            Resolver,
+            Lock,
+            Factory,
+            Clock);
+    }
+
+    public FakeConfigSource Config { get; }
+
+    public CannedDeviceHandler Http { get; }
+
+    public DeviceClientFactory Factory { get; }
+
+    public WatchLogRegistry Registry { get; }
+
+    public SessionStateSignal Signal { get; }
+
+    public RuntimeStatusPublisher Status { get; }
+
+    public FixedClock Clock { get; }
+
+    public FakeFrameExtractor Frames { get; }
+
+    public FakeSubtitleProvider Subtitles { get; }
+
+    public RecordingSink Sink { get; }
+
+    public RecordingFeed Feed { get; }
+
+    public FakeGate Gate { get; }
+
+    public FakeResolver Resolver { get; }
+
+    public TurnLock Lock { get; }
+
+    public ConfigCadencePolicy Cadence { get; }
+
+    public WatchCoordinator Coordinator { get; }
+
+    public Movie Movie(string title = "Test Movie", int year = 1982)
+        => new() { Id = Guid.NewGuid(), Name = title, ProductionYear = year };
+
+    public void StartSession(
+        string sessionId,
+        TimeSpan position,
+        MediaBrowser.Controller.Entities.BaseItem? item = null,
+        string userId = "user-1",
+        string? userName = "Alex",
+        string? libraryId = "lib-1")
+        => Coordinator.OnPlaybackStart(
+            item ?? Movie(),
+            libraryId,
+            sessionId,
+            userId,
+            userName,
+            mediaSourceId: "source-1",
+            position);
+
+    /// <summary>Poll until the predicate holds (background diagnostic flows) — bounded, no real time waits beyond it.</summary>
+    public static async Task EventuallyAsync(Func<bool> predicate, int timeoutMs = 3000)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMilliseconds(timeoutMs);
+        while (!predicate())
+        {
+            if (DateTimeOffset.UtcNow > deadline)
+            {
+                Assert.Fail($"condition not met within {timeoutMs} ms");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+
+    public void Dispose() => Factory.Dispose();
+}
+
+/// <summary>xUnit: the plugin's static Instance is process-wide — keep plugin-touching
+/// classes out of parallel collision by isolating them in their own collection.</summary>
+[CollectionDefinition("plugin-instance", DisableParallelization = true)]
+public class PluginInstanceCollection;

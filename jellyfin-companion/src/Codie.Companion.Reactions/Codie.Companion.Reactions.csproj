@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Codie.Companion.Reactions</RootNamespace>
+    <AssemblyName>Codie.Companion.Reactions</AssemblyName>
+    <Description>Reaction engine: cadence, filters, prompts, watch-log, sinks. No Jellyfin types (STRUCTURE.md §3.3).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Codie.Companion.Reactions.Tests" />
+  </ItemGroup>
+
+</Project>

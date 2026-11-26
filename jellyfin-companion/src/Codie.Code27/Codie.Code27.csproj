@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Codie.Code27</RootNamespace>
+    <AssemblyName>Codie.Code27</AssemblyName>
+    <Description>CODE27 device client library: signing, pairing, chat turns, tool integrations, executor WebSocket. BCL only (STRUCTURE.md §3.1).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- No NuGet dependencies by contract: the device protocol is BCL only. -->
+    <InternalsVisibleTo Include="Codie.Code27.Tests" />
+  </ItemGroup>
+
+</Project>

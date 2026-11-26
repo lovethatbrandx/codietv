@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codie Companion</title>
+  <link rel="stylesheet" href="config.css">
+</head>
+<body>
+<div id="codie-companion">
+
+  <!-- 1. Your Codie — pairing / status / TestReaction. Never collapsed. -->
+  <section class="codie-card" id="status-card" aria-labelledby="card-codie-title">
+    <h2 id="card-codie-title" data-i18n="head.your-codie"></h2>
+
+    <!-- pairing face (§3) -->
+    <div id="pairing-panel" class="codie-face" role="region" aria-labelledby="pairing-region-title" hidden>
+      <h3 id="pairing-region-title" class="codie-visually-hidden" data-i18n="pair.panel-title"></h3>
+      <p class="codie-hero" id="pair-hero"></p>
+      <p id="pair-body"></p>
+      <p id="pair-meta"></p>
+      <div class="codie-statusline" id="pair-searching-line" data-state="wait" hidden>
+        <span class="dot" aria-hidden="true"></span>
+        <span class="line" data-i18n="pair.searching"></span>
+      </div>
+      <ul class="codie-rows" id="pair-results"></ul>
+      <p class="codie-note" id="pair-type-instead" data-i18n="pair.type-instead" hidden></p>
+      <div id="pair-address-block" hidden>
+        <div class="codie-field">
+          <label class="emby-inputlabel" for="pair-address" data-i18n="pair.address-label"></label>
+          <input class="emby-input codie-input-wide" id="pair-address" type="url" inputmode="url" spellcheck="false"
+                 autocomplete="off" placeholder="http://192.168.1.253:8081">
+        </div>
+      </div>
+      <div class="codie-toggle-row" id="pair-stay-block" hidden>
+        <label class="emby-checkbox">
+          <input type="checkbox" id="pair-stay" checked>
+          <span data-i18n="pair.stay-paired"></span>
+        </label>
+        <p class="codie-note" data-i18n="pair.stay-paired-hint"></p>
+      </div>
+      <div class="codie-code-field" id="pair-code-block" hidden>
+        <label class="emby-inputlabel codie-label-center" for="pair-code" data-i18n="pair.code-label"></label>
+        <input class="codie-code" id="pair-code" type="text" maxlength="6" inputmode="numeric"
+               pattern="[0-9]*" autocomplete="one-time-code" aria-describedby="pair-overlay-text">
+      </div>
+      <div class="codie-overlay" id="pair-overlay" role="status" aria-live="polite" hidden>
+        <span class="codie-overlay-icon" aria-hidden="true"></span>
+        <span id="pair-overlay-text"></span>
+        <p class="codie-meta" id="pair-overlay-meta"></p>
+      </div>
+      <div class="codie-actions" id="pair-actions"></div>
+    </div>
+
+    <!-- status face (§5) -->
+    <div id="status-face" class="codie-face" hidden>
+      <div class="codie-statusline" id="statusline" data-state="ok" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="line" id="headline"></span>
+      </div>
+      <ul class="codie-rows" id="status-rows"></ul>
+      <div class="codie-test">
+        <button class="emby-button raised button-submit" id="test-reaction" type="button" data-i18n="act.test"></button>
+        <p class="codie-note" id="pair-hint" data-i18n="pair.done-hint" hidden></p>
+        <p class="codie-note" id="test-result" role="status" aria-live="polite"></p>
+        <blockquote class="codie-quote" id="test-quote" hidden>
+          <p id="test-quote-text"></p>
+        </blockquote>
+        <button class="emby-button codie-link" id="test-quote-more" type="button" data-i18n="act.show-all" hidden></button>
+      </div>
+    </div>
+
+    <!-- connection details disclosure — paired only (§1) -->
+    <details class="codie-fine" id="conn-details" hidden>
+      <summary><span data-i18n="conn.title"></span></summary>
+      <div class="codie-fine-body">
+        <div class="codie-field">
+          <label class="emby-inputlabel" for="conn-url" data-i18n="pair.address-label"></label>
+          <input class="emby-input codie-input-wide" id="conn-url" type="url" inputmode="url" spellcheck="false"
+                 autocomplete="off">
+        </div>
+        <div class="codie-field">
+          <label for="conn-reconnect" data-i18n="cfg.reconnect"></label>
+          <select class="emby-select" id="conn-reconnect">
+            <option value="forever" data-i18n="cfg.reconnect-forever"></option>
+            <option value="bounded" data-i18n="cfg.reconnect-bounded"></option>
+          </select>
+          <input class="emby-input" id="conn-reconnect-min" type="number" min="1" max="1440" step="1">
+          <span class="codie-unit" data-i18n="cfg.minutes-suffix"></span>
+        </div>
+        <p class="codie-note" id="conn-secret"></p>
+        <div class="codie-toggle-row">
+          <label class="emby-checkbox">
+            <input type="checkbox" id="conn-stay">
+            <span data-i18n="pair.stay-paired"></span>
+          </label>
+          <p class="codie-note" data-i18n="pair.stay-paired-hint"></p>
+        </div>
+        <div class="codie-actions">
+          <button class="emby-button button-dangerOutline" id="unpair" type="button" data-i18n="act.unpair"></button>
+        </div>
+      </div>
+    </details>
+
+    <!-- technical details — the support channel (§5.1) -->
+    <details class="codie-details" id="technical">
+      <summary data-i18n="act.technical"></summary>
+      <div class="codie-tech-body" id="technical-body"></div>
+    </details>
+  </section>
+
+  <!-- 2. What it watches -->
+  <section class="codie-card" aria-labelledby="card-watch-title">
+    <h2 id="card-watch-title" data-i18n="head.what-it-watches"></h2>
+
+    <fieldset class="codie-list-fieldset">
+      <legend data-i18n="lib.legend"></legend>
+      <div class="checkbox-list" id="lib-list"></div>
+      <p class="codie-note" id="watch-empty" data-i18n="cfg.watch-empty" hidden></p>
+    </fieldset>
+
+    <fieldset class="codie-list-fieldset">
+      <legend data-i18n="users.legend"></legend>
+      <label class="emby-checkbox">
+        <input type="checkbox" id="users-everyone" checked>
+        <span data-i18n="users.everyone"></span>
+      </label>
+      <div class="checkbox-list" id="user-list"></div>
+      <p class="codie-note" data-i18n="cfg.watch-users-note"></p>
+    </fieldset>
+
+    <fieldset class="codie-list-fieldset">
+      <legend data-i18n="types.legend"></legend>
+      <label class="emby-checkbox">
+        <input type="checkbox" id="type-movies">
+        <span data-i18n="item.movies"></span>
+      </label>
+      <label class="emby-checkbox">
+        <input type="checkbox" id="type-episodes">
+        <span data-i18n="item.episodes"></span>
+      </label>
+    </fieldset>
+
+    <details class="codie-fine" id="schedule-fine">
+      <summary>
+        <span data-i18n="head.only-certain-times"></span><span class="codie-fine-value" id="schedule-summary"></span>
+      </summary>
+      <div class="codie-fine-body">
+        <div class="codie-days" id="schedule-days" role="group" aria-label="Days"></div>
+        <div class="codie-hours">
+          <label for="hours-from" data-i18n="cfg.schedule-from"></label>
+          <input class="emby-input" id="hours-from" type="time" step="300">
+          <label for="hours-to" data-i18n="cfg.schedule-to"></label>
+          <input class="emby-input" id="hours-to" type="time" step="300">
+        </div>
+        <div class="codie-actions">
+          <button class="emby-button" id="schedule-always" type="button" data-i18n="cfg.schedule-summary-always"></button>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- 3. How chatty -->
+  <section class="codie-card" aria-labelledby="card-chatty-title">
+    <h2 id="card-chatty-title" data-i18n="head.how-chatty"></h2>
+
+    <label class="emby-checkbox">
+      <input type="checkbox" id="ambient-enabled" checked>
+      <span data-i18n="cfg.ambient-enabled"></span>
+    </label>
+
+    <div id="chatty-body">
+      <div class="codie-segmented" id="chatty-seg" role="radiogroup" aria-label="How often Codie comments">
+        <button type="button" role="radio" aria-checked="false" data-preset="chatty" data-i18n="cfg.preset-chatty"></button>
+        <button type="button" role="radio" aria-checked="false" data-preset="right" data-i18n="cfg.preset-right"></button>
+        <button type="button" role="radio" aria-checked="false" data-preset="big" data-i18n="cfg.preset-big"></button>
+      </div>
+      <p class="codie-note" id="chatty-summary"></p>
+
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="dialog-skip">
+          <span data-i18n="cfg.quiet-skip"></span>
+        </label>
+        <p class="codie-note" data-i18n="cfg.dialog-note"></p>
+      </div>
+
+      <div class="codie-field">
+        <label for="comment-language" data-i18n="cfg.comment-language"></label>
+        <select class="emby-select" id="comment-language"></select>
+      </div>
+
+      <details class="codie-fine" id="timing-fine">
+        <summary>
+          <span data-i18n="head.fine-tune-timing"></span><span class="codie-fine-value" id="timing-summary"></span>
+        </summary>
+        <div class="codie-fine-body">
+          <div class="codie-field"><label class="emby-inputlabel" id="interval-label" for="interval"></label>
+            <input class="emby-input" id="interval" type="number" min="30" max="3600" step="1" aria-labelledby="interval-label"></div>
+          <div class="codie-field"><label class="emby-inputlabel" id="jitter-label" for="jitter"></label>
+            <input class="emby-input" id="jitter" type="number" min="0" max="1800" step="1" aria-labelledby="jitter-label"></div>
+          <div class="codie-field"><label class="emby-inputlabel" id="cap-label" for="cap"></label>
+            <input class="emby-input" id="cap" type="number" min="1" max="240" step="1" aria-labelledby="cap-label"></div>
+          <div class="codie-field"><label class="emby-inputlabel" id="quiet-window-label" for="quiet-window"></label>
+            <input class="emby-input" id="quiet-window" type="number" min="0" max="300" step="1" aria-labelledby="quiet-window-label"></div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 4. Advanced -->
+  <h3 class="codie-advanced-head" data-i18n="head.advanced"></h3>
+
+  <details class="codie-card" id="adv-comment">
+    <summary data-i18n="head.comment-behavior"></summary>
+    <div class="codie-card-body">
+      <div class="codie-field">
+        <label for="retention-ambient" data-i18n="cfg.retention-ambient"></label>
+        <select class="emby-select" id="retention-ambient">
+          <option value="none" data-i18n="cfg.retention-none"></option>
+          <option value="chat" data-i18n="cfg.retention-chat"></option>
+          <option value="full" data-i18n="cfg.retention-full"></option>
+        </select>
+      </div>
+      <div class="codie-field">
+        <label for="retention-diag" data-i18n="cfg.retention-diag"></label>
+        <select class="emby-select" id="retention-diag">
+          <option value="none" data-i18n="cfg.retention-none"></option>
+          <option value="chat" data-i18n="cfg.retention-chat"></option>
+          <option value="full" data-i18n="cfg.retention-full"></option>
+        </select>
+      </div>
+      <p class="codie-note" data-i18n="cfg.retention-warning"></p>
+
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="ambient-interrupt">
+          <span data-i18n="cfg.ambient-interrupt"></span>
+        </label>
+        <p class="codie-note" data-i18n="cfg.ambient-interrupt-hint"></p>
+      </div>
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="diag-interrupt">
+          <span data-i18n="cfg.diag-interrupt"></span>
+        </label>
+      </div>
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="reaction-tools">
+          <span data-i18n="cfg.reaction-tools"></span>
+        </label>
+        <p class="codie-note" data-i18n="cfg.reaction-tools-hint"></p>
+      </div>
+
+      <div class="codie-field codie-field-stack">
+        <label class="emby-inputlabel" for="style-hints" data-i18n="cfg.style-hints"></label>
+        <textarea class="emby-input" id="style-hints" maxlength="500" rows="4"></textarea>
+        <p class="codie-counter" id="style-count"></p>
+      </div>
+    </div>
+  </details>
+
+  <details class="codie-card" id="adv-subs">
+    <summary data-i18n="head.subs-filters"></summary>
+    <div class="codie-card-body">
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="subs-context">
+          <span data-i18n="cfg.subs-context"></span>
+        </label>
+      </div>
+      <div class="codie-field">
+        <label for="subs-lookbehind" data-i18n="cfg.subs-lookbehind"></label>
+        <input class="emby-input" id="subs-lookbehind" type="number" min="0" max="600" step="1">
+        <span class="codie-unit">seconds</span>
+        <label for="subs-lookahead" data-i18n="cfg.subs-lookahead"></label>
+        <input class="emby-input" id="subs-lookahead" type="number" min="0" max="120" step="1">
+        <span class="codie-unit">seconds</span>
+      </div>
+      <div class="codie-field">
+        <label for="subs-lang" data-i18n="cfg.subs-lang"></label>
+        <!-- options are rebuilt by fillLanguageSelect() at boot (same as
+             #comment-language): no static <option>, so no translation-key
+             attribute to drop when the rebuild runs -->
+        <select class="emby-select" id="subs-lang"></select>
+      </div>
+      <div class="codie-field">
+        <label for="subs-offset" data-i18n="cfg.subs-offset"></label>
+        <input class="emby-input" id="subs-offset" type="number" min="-30" max="30" step="0.5">
+      </div>
+      <p class="codie-note" data-i18n="cfg.subs-offset-hint"></p>
+
+      <div class="codie-field codie-field-stack">
+        <label class="emby-inputlabel" for="blocked-words" data-i18n="cfg.blocked-words"></label>
+        <textarea class="emby-input" id="blocked-words" rows="4"></textarea>
+      </div>
+      <p class="codie-note" data-i18n="cfg.blocked-note"></p>
+
+      <div class="codie-field"><label class="emby-inputlabel" id="max-chars-label" for="max-chars"></label>
+        <input class="emby-input" id="max-chars" type="number" min="200" max="20000" step="100" aria-labelledby="max-chars-label"></div>
+    </div>
+  </details>
+
+  <details class="codie-card" id="adv-tools">
+    <summary data-i18n="head.questions-memory"></summary>
+    <div class="codie-card-body">
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="tools-enable">
+          <span data-i18n="cfg.tools-enable"></span>
+        </label>
+      </div>
+      <div id="tools-fields">
+      <fieldset class="codie-list-fieldset" id="tools-set">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="tool-now">
+          <span data-i18n="cfg.tool-now"></span>
+        </label>
+        <label class="emby-checkbox">
+          <input type="checkbox" id="tool-moments">
+          <span data-i18n="cfg.tool-moments"></span>
+        </label>
+        <label class="emby-checkbox">
+          <input type="checkbox" id="tool-dialog">
+          <span data-i18n="cfg.tool-dialog"></span>
+        </label>
+      </fieldset>
+      <p class="codie-note" data-i18n="cfg.tools-freeze"></p>
+      <p class="codie-note" id="integration-id"></p>
+      <p class="codie-note" id="tools-updating" data-i18n="cfg.tools-updating" data-tone="warn" hidden></p>
+
+      <div class="codie-field">
+        <label for="executor-reconnect" data-i18n="cfg.executor-reconnect"></label>
+        <select class="emby-select" id="executor-reconnect">
+          <option value="always" data-i18n="cfg.executor-always"></option>
+          <option value="bounded" data-i18n="cfg.executor-bounded"></option>
+          <option value="never" data-i18n="cfg.executor-never"></option>
+        </select>
+        <input class="emby-input" id="executor-minutes" type="number" min="1" max="1440" step="1">
+        <span class="codie-unit" data-i18n="cfg.minutes-suffix"></span>
+      </div>
+
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="context-feed">
+          <span data-i18n="cfg.context-feed"></span>
+        </label>
+        <p class="codie-note" id="context-feed-hint"></p>
+      </div>
+      <div class="codie-field">
+        <label for="context-ttl" data-i18n="cfg.context-ttl"></label>
+        <input class="emby-input" id="context-ttl" type="number" min="2" max="120" step="1">
+        <span class="codie-unit">seconds</span>
+      </div>
+
+      <div class="codie-field"><label class="emby-inputlabel" id="watchlog-lookback-label" for="watchlog-lookback"></label>
+        <input class="emby-input" id="watchlog-lookback" type="number" min="0" max="900" step="10" aria-labelledby="watchlog-lookback-label"></div>
+      <div class="codie-field"><label class="emby-inputlabel" id="watchlog-entries-label" for="watchlog-entries"></label>
+        <input class="emby-input" id="watchlog-entries" type="number" min="0" max="500" step="1" aria-labelledby="watchlog-entries-label"></div>
+
+      <div class="codie-toggle-row">
+        <label class="emby-checkbox">
+          <input type="checkbox" id="memory-cards">
+          <span data-i18n="cfg.memory-cards"></span>
+        </label>
+        <p class="codie-note" data-i18n="cfg.memory-cards-hint"></p>
+      </div>
+      </div>
+    </div>
+  </details>
+
+  <details class="codie-card" id="adv-picture">
+    <summary data-i18n="head.picture-codie-sees"></summary>
+    <div class="codie-card-body">
+      <div class="codie-field codie-field-stack">
+        <label class="emby-inputlabel" for="ffmpeg" data-i18n="cfg.ffmpeg"></label>
+        <input class="emby-input codie-input-wide" id="ffmpeg" type="text" spellcheck="false" autocomplete="off">
+      </div>
+      <p class="codie-note" data-i18n="cfg.ffmpeg-hint"></p>
+
+      <div class="codie-field">
+        <label for="frame-width" data-i18n="cfg.frame-width"></label>
+        <input class="emby-input" id="frame-width" type="number" min="64" max="1920" step="16">
+      </div>
+      <div class="codie-field">
+        <label for="frame-quality" data-i18n="cfg.frame-quality"></label>
+        <input class="emby-input" id="frame-quality" type="number" min="10" max="100" step="5">
+      </div>
+      <p class="codie-note" data-i18n="cfg.frame-quality-hint"></p>
+
+      <div class="codie-field"><label class="emby-inputlabel" id="frame-timeout-label" for="frame-timeout"></label>
+        <input class="emby-input" id="frame-timeout" type="number" min="1" max="120" step="1" aria-labelledby="frame-timeout-label"></div>
+
+      <div class="codie-field codie-field-stack">
+        <label class="emby-inputlabel" for="cache-dir" data-i18n="cfg.cache-dir"></label>
+        <input class="emby-input codie-input-wide" id="cache-dir" type="text" spellcheck="false" autocomplete="off">
+      </div>
+    </div>
+  </details>
+
+  <!-- Save bar (§7) -->
+  <div class="codie-savebar">
+    <span id="save-status" role="status" aria-live="polite"></span>
+    <button class="emby-button raised button-submit" id="save" type="button" data-i18n="act.save"></button>
+  </div>
+
+  <!-- Unpair dialog (§3.4) -->
+  <dialog id="unpair-dialog" aria-labelledby="unpair-title">
+    <h2 id="unpair-title" data-i18n="pair.unpair-title"></h2>
+    <p data-i18n="pair.unpair-body"></p>
+    <div class="codie-actions">
+      <button class="emby-button" id="unpair-keep" type="button" data-i18n="act.keep-pairing"></button>
+      <button class="emby-button button-danger" id="unpair-confirm" type="button" data-i18n="act.unpair"></button>
+    </div>
+  </dialog>
+</div>
+
+<script src="strings.js"></script>
+<script src="mock.js"></script>
+<script src="app.js"></script>
+<script src="dev-preview.js"></script>
+</body>
+</html>
