@@ -1,4 +1,4 @@
-# Codie Companion — Jellyfin config UI (Wave 1 frontend)
+# CodieTV — Jellyfin config UI (Wave 1 frontend)
 
 Standalone, no-build-step implementation of `docs/CONFIG-UI-SPEC.md` for
 `Jellyfin.Plugin.CodieCompanion/Configuration/configPage.html`. Vanilla JS +
@@ -16,6 +16,7 @@ masked.
 | `app.js` | All behavior: the 13-state pairing machine (12 spec states + shipped `search-failed`) + failure overlays, status face rows (§5.1), TestReaction 8-state machine (§6), chattiness presets, schedule, save model (§7), unpair dialog, 10 s/1 s polling (§5.3) |
 | `mock.js` | Mock backend implementing the §11 contract with scriptable state (fetch interception + `ApiClient` shim). **Active only with `?dev=1`** — without it the page talks to the real controller and it self-gates, GUID-validates its config calls, and fakes the auth-token path |
 | `dev-preview.js` | DEV-ONLY state-preview panel. Renders nothing unless opened with `?dev=1` |
+| `dev-dashboard-shim.html` | DEV-ONLY repro shim for the Jellyfin 10.11 dashboard-CSS collision (see "Fix log" below): loads the real 10.11 `emby-checkbox.scss` rules **before** `config.css` + representative checkbox rows in a 600px panel. Not embedded (csproj whitelist), never ships |
 
 ## Run / demo
 
@@ -430,3 +431,86 @@ covers a failed re-read. No gap-fill key was added.
     `cfg.saved` copy. If the action fails, the queued save never runs — an
     unconfirmed outcome never writes — and the bar keeps its honest state.
     Recorded for the spec owner.
+
+## Gap log round 5 (FIX-1011 users/model-drift wave) — NO new copy needed
+
+The Options-failure notice and every degraded-list state are served by §8
+strings that already exist (ratified `cfg.load-failed` verbatim — entry 23 +
+rounds 3–4 reuse precedent). No gap-fill key was added; one follow-up key
+remains open for the spec owner (below).
+
+31. **Options-failure notice = `cfg.load-failed` reuse (FIX-1011 R3).** When
+    `GET /CodieCompanion/Options` fails (any reason — the server answers
+    fail-loud `500 { errCode:"options-unavailable" }`, never a 200 with
+    partial/empty lists), the save-bar status slot shows ratified
+    `cfg.load-failed` ("Couldn't load the settings — refresh the page to try
+    again.") **once per failure event**, covering both the boot fetch and the
+    post-pair `refreshOptions()` path (previously silent). Known precision gap
+    for the owner: "the settings" under-describes when the settings loaded but
+    the lists didn't — the precise "lists unavailable" key
+    (`cfg.lists-unavailable`) and its render slot stay open
+    (FIX-1011-DOCS-FIRST Part 1 §1.2/§1.4, UNTIL RATIFIED). Contract-violating
+    Options bodies are rejected at ingestion (`optionsShapeOk`) on the same
+    failure path.
+32. **Degraded-list honesty pins (FIX-1011 R4) — behavior decisions, no copy.**
+    Over a failed list: `cfg.watch-empty` is **suppressed** (its "you picked
+    nothing" claim would lie — the truth is "couldn't load", carried by
+    `cfg.load-failed`); "Everyone" is **never auto-asserted** from a
+    degraded/empty list (the master derives from a complete selection on a
+    loaded list only; `individualEdit` is the user's own mode); a degraded or
+    Everyone-greyed row **can never write** a selection however the event
+    arrived (hostile-write bar); `EnabledLibraries`/`EnabledUsers` are
+    preserved **verbatim on Save**; and `renderIntegrationId()` falls back to
+    `config.IntegrationId` so the Integration-ID row survives the degraded
+    path.
+33. **Empty-set semantics flip (owner-ratified mid-wave): empty picks = "react
+    to nothing."** `EnabledLibraries: []`/`EnabledUsers: []` now mean NONE
+    (react to nothing until explicitly picked) — the opposite of the old
+    WAVE3-SPEC §2g "empty = ALL" pin (§2g's replacement wording is the owner's
+    pen). **No copy change:** `cfg.watch-empty` ("Nothing yet — pick at least
+    one library.") and `cfg.watch-users-note` ("Codie only comments for the
+    people you tick.") are now literally true and stand verbatim; the §4.1
+    "Everyone" master is derived (checked ⇔ every listed user is ticked), not
+    "default on". Optional open gap: an explicit nobody-ticked note mirroring
+    `cfg.watch-empty` (CONFIG-UI-SPEC §8 "FIX-1011 gap reports" item 2).
+
+## Fix log — checkbox rows vs Jellyfin 10.11 dashboard CSS (2026-11-29) — NO new copy, no behavior change
+
+34. **Checkbox row layout collision with 10.11's dashboard CSS.** Class
+    collision, not a markup bug: this page uses the legacy Emby pattern
+    (`label.emby-checkbox > input + span`), but 10.11's `emby-checkbox.scss`
+    repurposes `.emby-checkbox` to be the *hidden native input* of its own
+    checkbox markup (1px × 1px, `opacity: 0`, `position: absolute`) and
+    `.checkboxContainer-withDescription` to flip a row's flex axis to column.
+    Those rules landed on our label rows: checkboxes floating above their
+    text, labels wrapping word-by-word ("Adam" over "Bomb"), rows colliding,
+    and every standalone toggle (including the "Everyone" master) invisible.
+    An earlier working-tree partial reset (`#codie-companion .checkbox-list
+    .emby-checkbox`, opacity+position only) was too narrow — it fixed the
+    two lists and left everything outside them broken. Fix: the collision resets
+    now live on the `#codie-companion .emby-checkbox` base rule (`position:
+    static`, `opacity: 1`, `width/height: auto`, `margin: 0`, all
+    `!important`), `.checkboxContainer-withDescription` is pinned to
+    `flex-direction: row` (those rows carry no description element), and the
+    native input is pinned against generic dashboard `input[type=checkbox]`
+    rules while `input:disabled` keeps its 0.5 degraded dimming (FIX-1011 R4).
+    `#codie-companion` alone is the shield for Jellyfin's own checkboxes —
+    narrower scoping was the bug, not the protection. Verified with
+    `dev-dashboard-shim.html` (real 10.11 rules + config.css + representative
+    rows): before = the reported misalignment, after = single-line rows, input
+    and text centers coincident, all toggles visible. Copy and behavior
+    untouched (`strings.js` not opened; tick wiring, `dataset.configKey`,
+    disabled/degraded/hostile-write semantics verified unchanged).
+35. **Long-name overflow clamp (DON'T-SHIP bounce BUG 1).** One unbreakable
+    name in a checkbox row (dotted folder-style, the bounce repro used a
+    250-char token) kept its min-content width: as flex items the rows' spans
+    default to `min-width: auto`, so a single long token grew the row and its
+    fieldset past the card and scrolled the **host page** horizontally (the
+    page embeds in the Jellyfin dashboard). Fix mirrors `.codie-row-label`
+    (config.css ~151): `#codie-companion .emby-checkbox > span` gets
+    `min-width: 0` + `overflow-wrap: anywhere`, so long tokens break **inside**
+    their row and row width stays container width. Pinned in
+    `dev-dashboard-shim.html` by the overflow-pin row ("one unbreakable
+    250-char name must break INSIDE its row … Do not remove"): before =
+    horizontal page scroll, after = the name wraps within its row. Copy and
+    behavior untouched.

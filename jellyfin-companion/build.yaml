@@ -2,14 +2,14 @@
 # Jellyfin plugin-repository manifest (STRUCTURE.md §2 / §4.1).
 # Conventions to verify against jellyfin-plugin-template during the glue wave:
 # version/targetAbi mapping and whether build metadata is generated or hand-maintained.
-name: "Codie Jellyfin Companion"
+name: "CodieTV"
 guid: "7f3c9d21-5b8e-4a64-9c0f-2d4e8b1a6f37"
 overview: "Watch-together companion for the Codie CODE27 device: frame + subtitle reactions, conversation recall tools, memory-free by default."
 owner: "brandx"
 category: "General"
 versions:
-  - version: "0.1.0.0"
+  - version: "0.2.0.0"
     targetAbi: "10.10.0.0"
     sourceUrl: ""
     checksum: ""
-    timestamp: "2026-11-21T00:00:00Z"
+    timestamp: "2026-11-29T00:00:00Z"

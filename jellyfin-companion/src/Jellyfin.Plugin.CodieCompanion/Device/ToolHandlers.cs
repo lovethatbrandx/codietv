@@ -66,7 +66,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
 
             return new ToolCatalog
             {
-                Name = "Codie Jellyfin Companion",
+                Name = "CodieTV",
                 Enabled = true,
                 Tools = tools,
             };

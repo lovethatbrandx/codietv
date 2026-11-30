@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.CodieCompanion.Api;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -17,6 +18,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
     public sealed class PlaybackObserver : IHostedService
     {
         private readonly ISessionManager _sessions;
+        private readonly ILibraryManager _library;
         private readonly WatchCoordinator _coordinator;
         private readonly ILogger<PlaybackObserver> _log;
         private readonly object _sync = new();
@@ -24,10 +26,12 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
 
         public PlaybackObserver(
             ISessionManager sessions,
+            ILibraryManager library,
             WatchCoordinator coordinator,
             ILogger<PlaybackObserver>? log = null)
         {
             _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
+            _library = library ?? throw new ArgumentNullException(nameof(library));
             _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
             _log = log ?? NullLogger<PlaybackObserver>.Instance;
         }
@@ -97,26 +101,65 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 _known.Add(sessionId);
             }
 
-            Jellyfin.Data.Entities.User? user = e.Users is { Count: > 0 } ? e.Users[0] : null;
-            string userId = user?.Id.ToString() ?? string.Empty;
-            string? userName = user?.Username;
-            string? libraryId = null;
+            string userId = string.Empty;
+            string? userName = null;
             try
             {
-                // VirtualFolderInfo.ItemId is the library folder id in "N" format
-                // (LibraryManager.GetVirtualFolderInfo) — match that exactly (§2g).
-                libraryId = e.Item.GetTopParent()?.Id.ToString("N");
+                // FIX-1011 (R0): Jellyfin 10.11 moved the user entity, so e.Users is taken
+                // through the probe — never spelled in C#, whose get_Users signature would bind
+                // the moved type at this method's load. The id string comes from the SAME
+                // canonical path as GetOptions' EnabledUsers ids (UserInfoProbe), so the
+                // per-user gate can never miss on an id-format mismatch.
+                if (UserInfoProbe.FirstUser(e) is object user)
+                {
+                    (userId, userName) = UserInfoProbe.ReadIdUsername(user);
+                }
             }
             catch (Exception ex)
             {
-                _log.LogDebug(ex, "library id unresolved for {ItemId} — library filter allows it", e.Item.Id);
+                // NFR: playback events must never break the host pipeline — an unreadable
+                // user degrades to an empty id, which every EnabledUsers gate rejects (an
+                // empty selection is NONE too, owner-ratified FIX-1011 — fail-closed).
+                _log.LogDebug(ex, "user id unresolved for {ItemId} — per-user gate stays fail-closed", e.Item.Id);
+            }
+            IReadOnlyCollection<string> libraryIds;
+            try
+            {
+                // STRUCTURE §2g: the options list stores each library's
+                // VirtualFolderInfo.ItemId — the CollectionFolder id in "N" format
+                // (LibraryManager.GetVirtualFolderInfo) — so the capture formats
+                // GetCollectionFolders' CollectionFolder ids exactly that way. An item
+                // can live in several collection folders: the WHOLE set is captured and
+                // the gate is any-of. GetCollectionFolders(BaseItem) is VERIFIED-stable:
+                // THIS declaration is identical in the 10.10 and 10.11 branches (checked
+                // member-by-member for the USED surface only — ILibraryManager as a whole
+                // is NOT identical: 10.11 drifted GetPeople/GetPeopleNames/GetItemIds
+                // List→IReadOnlyList, GetSeasonNumberFromPath, and the User namespace
+                // move). A direct call per FIX-1011 anti-corruption discipline, no
+                // reflection probe (same stability posture as JellyfinMediaSourceResolver's
+                // members).
+                // NEVER GetTopParent(): a real library (CollectionFolder under
+                // UserRootFolder) is no one's top parent — that capture was null for
+                // every real library item and the strict gate rejected all playback.
+                libraryIds = _library.GetCollectionFolders(e.Item)
+                    .Select(folder => folder.Id.ToString("N"))
+                    .ToArray();
+            }
+            catch (Exception ex)
+            {
+                // NFR: playback events must never break the host pipeline — an
+                // unresolvable library degrades to NO ids, which the EnabledLibraries
+                // gate rejects (fail-closed; an empty selection is NONE too,
+                // owner-ratified FIX-1011 — never silently un-gated).
+                _log.LogDebug(ex, "library ids unresolved for {ItemId} — per-library gate stays fail-closed", e.Item.Id);
+                libraryIds = Array.Empty<string>();
             }
 
             try
             {
                 _coordinator.OnPlaybackStart(
                     e.Item,
-                    libraryId,
+                    libraryIds,
                     sessionId,
                     userId,
                     userName,

@@ -2,7 +2,10 @@
 
 Resolves STRUCTURE.md §4 (integration points to verify before writing glue). Every claim below
 was read from the actual `jellyfin/jellyfin` branch `release-10.10.z` source, not memory.
-Raw paths cited so Wave 3 can re-verify cheaply.
+Raw paths cited so Wave 3 can re-verify cheaply. **Exception:** §12–§14 (added at the FIX-1011
+docs sync and the 2026-11-29 library-gate capture fix) extend past 10.10 into 10.11.x and are
+sourced inline (Jellyfin EF-core refactor jellyfin#15368, live 10.11.8 hardware, and Jellyfin
+`LibraryManager`/`LinkedChildEntity` source).
 
 ## 1. Plugin identity & manifest
 
@@ -137,6 +140,109 @@ From `MediaBrowser.Controller/Session/ISessionManager`:
   permissive license linkable against GPLv3** to be distributed. Proprietary/source-unavailable
   distribution is not permitted. Decision needed before any public release (repo is private
   today — no code change, just a release-time decision to record).
+
+## 12. Version compatibility: Jellyfin 10.11.x (FIX-1011 — one binary spans 10.10 / 10.11.8 / 10.11.9+)
+
+The plugin is **built against Jellyfin 10.10.0 and keeps the 10.10 ABI** (`targetAbi` unchanged).
+It runs on Jellyfin 10.11.x via a contained reflection probe — **no retarget**.
+
+| Jellyfin | `IUserManager.Users` | `User` entity namespace |
+|---|---|---|
+| 10.10.x (compile target) | `Users` → `IEnumerable<Jellyfin.Data.Entities.User>` | `Jellyfin.Data.Entities.User` |
+| 10.11.8 | `Users` present, returns the **moved** entity (EF-Core refactor, jellyfin#15368) | `Jellyfin.Database.Implementations.Entities.User` |
+| 10.11.9+ | `Users` **removed** (→ `GetUsers()` / `GetUsersIds()`) | moved (as above) |
+
+**The failure class (why one compile-time mention is fatal).** A reference to a moved type or a
+removed member breaks the **containing method at its JIT** (`TypeLoadException` /
+`MissingMethodException`) — this happens at method-load time, *before the method body runs*, so a
+`try/catch` inside that same method never sees it (the throw escapes to Jellyfin's
+`ExceptionMiddleware` → generic "Error processing request."). This is what blanked the Options
+lists (R1) and killed the reaction path (R0) on 10.11.x.
+
+**The FIX-1011 pattern (kept for any future drifting surface):**
+
+- **Reflection anti-corruption probe** — `src/Jellyfin.Plugin.CodieCompanion/Api/UserInfoProbe.cs`
+  (`internal static`). Members are resolved **by NAME** on the runtime type (cached `PropertyInfo`/
+  `MethodInfo` per type); every value travels as `object`/`string`. Nothing in the users/playback
+  paths binds `Jellyfin.Data.Entities.User` or `IUserManager.get_Users`/`GetUsers` at compile time —
+  pinned by an assembly-metadata guard test (`UserTypeDriftGuardTests`) that would catch any
+  reintroduced compile-time bind.
+- **Leaf-method JIT isolation** — `CodieApiController.GetOptions` builds each list in its own leaf
+  (`BuildUsers`/`BuildLibraries`/`BuildLanguages`), each *invoked from inside* the endpoint's
+  `try`: a moved-member throw happens at the **leaf's** method load and is catchable there →
+  fail-loud `500 { errCode: "options-unavailable" }` (CONFIG-UI-SPEC §11). A risky inline call in
+  the endpoint's own body would fail at the *endpoint's* load and escape every catch. Reusable for
+  any static-token API surface.
+- **Stable across 10.10→10.11 (no probe needed, grep-verified):** `string UserId` call sites and
+  the `ILibraryManager` / `IMediaSourceManager` surfaces (e.g. `GetVirtualFolders()`).
+
+**DEFERRED (owner's later wave):** the full 10.11 retarget, and the 10.10-drop / `targetAbi`
+loader question — whether Jellyfin 10.11.9+ loads a `targetAbi 10.10.0.0` plugin at all. That wave
+carries a live reaction-path regression. Until it lands, the probe is the compatibility story, and
+"a plugin that does not load at all on 10.11.9+" is a known escalation case (not a corruption of
+the user's settings).
+
+## 13. Playlists and library resolution (verified — FIX-1011; capture wording corrected by the
+library-gate capture fix, 2026-11-29)
+
+- **Playlists are references, not parents.** Jellyfin playlist items are `LinkedChild` references
+  (`LinkedChildEntity`, "Playlist to tracks"); `LibraryManager` never populates `AncestorIds` for
+  those items — a playlist-reached item keeps its **own** library parent chain.
+- **Consequence for the watch filter (expected behavior).** Because a playlist-reached item keeps
+  its own parent chain, `ILibraryManager.GetCollectionFolders` resolves it to the media's
+  **underlying library** — the capture in `PlaybackObserver.HandleStart` (the containing
+  CollectionFolder ids, `folder.Id.ToString("N")`; never `GetTopParent()` — see §14) therefore
+  gates on the media's library however the item was reached (playlist, search, next-up). Enabling
+  a library covers its items played **via playlists**; items from disabled libraries stay filtered
+  even mid-playlist. This is the owner's blessed use case ("share 4 libraries, play via playlists").
+- **Id formats agree by construction (both sides pinned by `EnabledIdGateTests`).** Library ids:
+  `VirtualFolderInfo.ItemId` is the folder id in **"N"** format (`LibraryManager.GetVirtualFolderInfo`,
+  verified v10.10.7 → master) and the capture side formats the CollectionFolder id with
+  `ToString("N")` (byte-equal to `VirtualFolderInfo.ItemId`). User ids: both producers (the Options
+  list and the playback capture) run through `UserInfoProbe`'s one canonical format ("D", dashed) —
+  the byte-ordinal gate can never miss on a format mismatch.
+- **Blessed acceptance scenario (live, the owner's own):** enable the 4 shared libraries + your own
+  user only → play an item from any enabled library **via a playlist** → Codie comments; the friend
+  plays anything → Codie stays silent. Automated pins:
+  `EnabledIdGateTests.PlaylistItem_InAnEnabledLibrary_ReactionAllowed` /
+  `PlaylistItem_InADisabledLibrary_ReactionFiltered` + `TheFriendOnASharedServer_NeverRegistersASession`.
+
+## 14. Library identity (permanent lesson — library-gate capture fix, 2026-11-29)
+
+**`GetTopParent()` is null on real trees — NEVER use it for library identity.** A real Jellyfin
+library is a `CollectionFolder : Folder` under the `UserRootFolder`; that chain contains no
+`IsTopParent` node, so `BaseItem.GetTopParent()` returns **null for every real library item** (it
+only resolves in synthetic trees). The original capture `e.Item.GetTopParent()?.Id` was therefore
+null for EVERY playback session, and the strict library gate rejected all playback. Pinned by
+`EnabledIdGateTests.RealLibraryShape_GetTopParentIsNull_TheChainResolvesToTheCollectionFolder`
+(Jellyfin's real `GetParents`/`IsTopParent`/`GetTopParent` code driven against a real-shape tree:
+the old expression is null while the chain resolves to the CollectionFolder). If a future wave
+needs library identity, this section is the answer — do not re-derive it from
+`GetTopParent()`/`IsTopParent`.
+
+**The library-membership API is `ILibraryManager.GetCollectionFolders(BaseItem)`** — the ids of
+the containing `CollectionFolder`s. The used signature is declared **identically in the 10.10 and
+10.11 branches** (checked member-by-member for the used surface only), so the capture calls it
+directly, with no reflection probe (same stability posture as `JellyfinMediaSourceResolver`'s
+members). **Do not blanket-trust the interface:** `ILibraryManager` as a whole drifted
+10.10→10.11 — `GetPeople`/`GetPeopleNames`/`GetItemIds` `List<T>`→`IReadOnlyList<T>`,
+`GetSeasonNumberFromPath`, and the `User` namespace move (the §12 refactor family) — verify each
+member before binding it directly.
+
+**Multi-library items: the gate is ANY-OF.** An item can live in several collection folders. The
+capture stores the **whole set** (`Track.LibraryIds` — refreshed on every start, including a
+same-session item change), and a session passes when **any** of its collection-folder ids is picked
+(`OptionSnapshot.LibraryMatches`); the per-tick recheck is any-of as well. A null/empty/unresolvable
+capture degrades to **no ids** and is REJECTED (fail-closed), and a gate-rejected re-start runs the
+full stop transition on the old track (no zombie session). Pinned by
+`EnabledIdGateTests.MultiLibraryItem_RegistersWhenAnyOfItsLibrariesIsPicked` /
+`MultiLibraryItem_RejectedWhenNoneOfItsLibrariesArePicked` /
+`MultiLibraryItem_TheTickRecheckIsAnyOf_AliveWhileAnyLibraryStaysPicked` /
+`SameSessionItemChange_RefreshesTheCapturedLibraries_TheTickRecheckFollowsTheNewItem` /
+`SameSessionReStart_RejectedByTheGate_EndsTheOldTrack`. **WORDING NOTE:** the §2g gate wording
+("react only to picked libraries" — STRUCTURE.md / docs/WAVE3-SPEC.md) is silent on multi-library
+items; the implementation is any-of and the §2g sentence itself is an **OWNER RATIFICATION
+PENDING** item — those two files are contracts and stay untouched until the owner rules.
 
 ## Corrections to send back to STRUCTURE.md
 

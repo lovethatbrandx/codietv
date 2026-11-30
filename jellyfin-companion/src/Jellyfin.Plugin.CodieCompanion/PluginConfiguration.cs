@@ -36,10 +36,10 @@ namespace Jellyfin.Plugin.CodieCompanion
 
         /* ---- What it watches ---- */
 
-        /// <summary>Virtual-folder ids. EMPTY = ALL libraries (§2g — the UI's "everything" default).</summary>
+        /// <summary>Virtual-folder ids. EMPTY = NONE (owner-ratified FIX-1011: react to nothing until picked).</summary>
         public string[] EnabledLibraries { get; set; } = Array.Empty<string>();
 
-        /// <summary>User ids. EMPTY = ALL users (§5 default: all).</summary>
+        /// <summary>User ids. EMPTY = NONE (owner-ratified FIX-1011: never react to a friend's playback by default).</summary>
         public string[] EnabledUsers { get; set; } = Array.Empty<string>();
 
         public string[] ItemTypes { get; set; } = new[] { "Movies", "Episodes" };

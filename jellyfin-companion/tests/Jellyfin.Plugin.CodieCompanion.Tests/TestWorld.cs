@@ -8,7 +8,11 @@ using Jellyfin.Plugin.CodieCompanion.Device;
 using Jellyfin.Plugin.CodieCompanion.Playback;
 using Jellyfin.Plugin.CodieCompanion.Reactions;
 using Jellyfin.Plugin.CodieCompanion.Status;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using NSubstitute;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -246,6 +250,93 @@ internal sealed class RecordingCaptureLogger : ICaptureLogger
 }
 
 /// <summary>
+/// REAL Jellyfin library shapes over a fake ILibraryManager (regression base for the
+/// GetTopParent capture bug): a library is a CollectionFolder under a UserRootFolder —
+/// the shape LibraryManager.GetVirtualFolderInfo exposes as VirtualFolderInfo.ItemId —
+/// and items chain up to it (Movie → CollectionFolder; Episode → Season → Series →
+/// CollectionFolder → UserRootFolder). Note what this shape is NOT: no member is a top
+/// parent (no Channel/BasePluginFolder, no AggregateFolder anywhere), so Jellyfin's real
+/// GetTopParent() is NULL for every real library item — the old
+/// GetTopParent()?.Id.ToString("N") capture was null for EVERY playback session, and the
+/// strict EnabledLibraries gate rejected them all (the silent no-reaction bug).
+/// GetItemById resolves ParentId lookups so Jellyfin's own GetParents()/IsTopParent/
+/// GetTopParent() code executes for real against this tree, and GetCollectionFolders
+/// resolves through that same real chain (multi-library membership needs an explicit
+/// MemberOf registration — one ParentId chain contains at most one CollectionFolder).
+/// Restored on dispose. The static is process-wide: test classes using it share an xunit
+/// collection so they never interleave.
+/// </summary>
+internal sealed class FakeLibraryParenting : IDisposable
+{
+    private readonly ILibraryManager? _previous;
+    private readonly Dictionary<Guid, BaseItem> _items = new();
+    private readonly Dictionary<Guid, List<Guid>> _memberships = new();
+
+    /// <summary>The substitute wired as BOTH BaseItem.LibraryManager (chain resolution)
+    /// and PlaybackObserver's injected ILibraryManager (the capture).</summary>
+    public ILibraryManager Library { get; }
+
+    /// <summary>One UserRootFolder, with a CollectionFolder ("library") per folderId under it.</summary>
+    public FakeLibraryParenting(Guid folderId, params Guid[] moreFolderIds)
+    {
+        _previous = BaseItem.LibraryManager;
+        var root = new UserRootFolder { Id = Guid.NewGuid(), Name = "Root" };
+        _items[root.Id] = root;
+        foreach (Guid id in new[] { folderId }.Concat(moreFolderIds))
+        {
+            _items[id] = new CollectionFolder { Id = id, Name = "Library", ParentId = root.Id };
+        }
+
+        var manager = Substitute.For<ILibraryManager>();
+        manager.GetItemById(Arg.Any<Guid>()).Returns(call => GetItem(call.Arg<Guid>()));
+        manager.GetCollectionFolders(Arg.Any<BaseItem>()).Returns(call => CollectionFoldersOf(call.Arg<BaseItem>()));
+        Library = manager;
+        BaseItem.LibraryManager = manager;
+    }
+
+    /// <summary>A Movie whose parent IS the library folder (movies sit directly in the library).</summary>
+    public static Movie MovieIn(Guid folderId)
+        => new() { Id = Guid.NewGuid(), Name = "Test Movie", ProductionYear = 1982, ParentId = folderId };
+
+    /// <summary>The deep real chain: Episode → Season → Series → the library folder. The
+    /// intermediates register with the fake so GetItemById resolves every link.</summary>
+    public Episode EpisodeIn(Guid folderId)
+    {
+        var series = new Series { Id = Guid.NewGuid(), Name = "Test Series", ParentId = folderId };
+        var season = new Season { Id = Guid.NewGuid(), Name = "Season 1", ParentId = series.Id, IndexNumber = 1 };
+        var episode = new Episode { Id = Guid.NewGuid(), Name = "Test Episode", ParentId = season.Id, IndexNumber = 1 };
+        _items[series.Id] = series;
+        _items[season.Id] = season;
+        _items[episode.Id] = episode;
+        return episode;
+    }
+
+    /// <summary>Multi-library membership: the item's GetCollectionFolders resolves to
+    /// exactly these library folders (an item reachable from several libraries).</summary>
+    public FakeLibraryParenting MemberOf(BaseItem item, params Guid[] folderIds)
+    {
+        _memberships[item.Id] = folderIds.ToList();
+        return this;
+    }
+
+    private BaseItem? GetItem(Guid id) => _items.TryGetValue(id, out BaseItem? item) ? item : null;
+
+    private List<Folder> CollectionFoldersOf(BaseItem item)
+    {
+        if (_memberships.TryGetValue(item.Id, out List<Guid>? ids))
+        {
+            return ids.Select(id => (Folder)_items[id]).ToList();
+        }
+
+        // Real chain resolution: GetParents() runs Jellyfin's own ParentId →
+        // GetItemById walk against this fake's tree — the same code production runs.
+        return item.GetParents().OfType<CollectionFolder>().Select(f => (Folder)f).ToList();
+    }
+
+    public void Dispose() => BaseItem.LibraryManager = _previous;
+}
+
+/// <summary>
 /// A whole coordinator pipeline over fakes: real registry/status/coordinator/cadence,
 /// canned device HTTP, no sockets, no host.
 /// </summary>
@@ -261,6 +352,11 @@ internal sealed class CoordinatorWorld : IDisposable
                 LocalSecret = paired ? "secret" : string.Empty,
                 UserId = paired ? "user-1" : string.Empty,
                 LocalSessionId = paired ? "session-1" : string.Empty,
+                // Owner-ratified FIX-1011 bounce: empty Enabled* = NONE, so worlds pre-select
+                // the default StartSession identity ("user-1"/"lib-1") — sessions register
+                // unless a test opts out.
+                EnabledUsers = new[] { "user-1" },
+                EnabledLibraries = new[] { "lib-1" },
             },
         };
         configure?.Invoke(Config.Current);
@@ -339,9 +435,19 @@ internal sealed class CoordinatorWorld : IDisposable
         string userId = "user-1",
         string? userName = "Alex",
         string? libraryId = "lib-1")
+        => StartSessionInLibraries(sessionId, position, libraryId is null ? Array.Empty<string>() : new[] { libraryId }, item, userId, userName);
+
+    /// <summary>StartSession for a multi-library item: the gate is any-of over the whole set.</summary>
+    public void StartSessionInLibraries(
+        string sessionId,
+        TimeSpan position,
+        IReadOnlyCollection<string> libraryIds,
+        MediaBrowser.Controller.Entities.BaseItem? item = null,
+        string userId = "user-1",
+        string? userName = "Alex")
         => Coordinator.OnPlaybackStart(
             item ?? Movie(),
-            libraryId,
+            libraryIds,
             sessionId,
             userId,
             userName,

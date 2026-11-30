@@ -18,3 +18,4 @@ Thumbs.db
 
 # Logs (device logs may contain network details — keep local)
 *.log
+TestResults/

@@ -43,7 +43,7 @@ namespace Jellyfin.Plugin.CodieCompanion
         /// <summary>Stable plugin identity (matches build.yaml; generated into the assembly GuidAttribute from the csproj PluginGuid property).</summary>
         public static readonly Guid PluginGuid = Guid.Parse("7f3c9d21-5b8e-4a64-9c0f-2d4e8b1a6f37");
 
-        public override string Name => "Codie Jellyfin Companion";
+        public override string Name => "CodieTV";
 
         public override Guid Id => PluginGuid;
 

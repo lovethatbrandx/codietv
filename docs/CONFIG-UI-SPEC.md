@@ -1,4 +1,4 @@
-# Codie Companion — Jellyfin config page: interaction & visual spec
+# CodieTV — Jellyfin config page: interaction & visual spec
 
 Deliverable for the frontend dev of `Jellyfin.Plugin.CodieCompanion/Configuration/configPage.html`.
 Everything a state can be in is named here. If you find yourself inventing a state, stop and send it back.
@@ -25,7 +25,7 @@ Codie is doing.
 
 ## 1. Information architecture
 
-Page title: **Codie Companion** (Jellyfin renders the plugin display name in the dashboard chrome; the page
+Page title: **CodieTV** (Jellyfin renders the plugin display name in the dashboard chrome; the page
 itself starts at the first card).
 
 Order, top to bottom:

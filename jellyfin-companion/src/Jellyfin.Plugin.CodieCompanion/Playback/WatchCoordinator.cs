@@ -112,7 +112,12 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
 
             public string? UserName { get; init; }
 
-            public required string LibraryId { get; init; }
+            /// <summary>Every collection-folder ("library") id the item lives in, "N" format
+            /// (VirtualFolderInfo.ItemId) — the gate is any-of over this set. Mutable: a
+            /// same-session item change must refresh it, or the per-tick recheck keeps
+            /// gating on a PREVIOUS item's libraries (the two gate sites must never
+            /// disagree about what the session is).</summary>
+            public IReadOnlyCollection<string> LibraryIds { get; set; } = Array.Empty<string>();
 
             public BaseItem Item { get; set; } = null!;
 
@@ -131,7 +136,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
 
         public void OnPlaybackStart(
             BaseItem item,
-            string? libraryId,
+            IReadOnlyCollection<string>? libraryIds,
             string sessionId,
             string userId,
             string? userName,
@@ -147,9 +152,16 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             OptionSnapshot snapshot = Snapshot();
             if (!snapshot.Filter_.UserMatches(userId)
                 || !snapshot.Filter_.ItemTypeMatches(ItemTypeName(item))
-                || !snapshot.Filter_.LibraryMatches(libraryId))
+                || !snapshot.Filter_.LibraryMatches(libraryIds))
             {
-                return; // not an enabled user / library / item type — this session is invisible to Codie
+                // Not an enabled user / library / item type — this session is invisible
+                // to Codie. A same-session RE-start that fails the gate must also END any
+                // track the session already holds (the FULL stop transition — registry
+                // end + signal, never a half-end): the gate speaks for the CURRENT item,
+                // and an invisible item must not inherit the previous item's reactions
+                // (wrong-media comments). No track (a first start) → no-op inside.
+                OnPlaybackStop(sessionId, position);
+                return;
             }
 
             DateTimeOffset now = _clock.UtcNow;
@@ -165,7 +177,6 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                         SessionId = sessionId,
                         UserId = userId,
                         UserName = userName,
-                        LibraryId = libraryId ?? string.Empty,
                     };
                     _tracks[sessionId] = track;
                 }
@@ -175,6 +186,10 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 track.MediaSourceId = mediaSourceId;
                 track.Source = _resolver.Resolve(item, mediaSourceId);
                 track.Position = position;
+                // Defensive copy (the track outlives the event's capture list), REFRESHED
+                // on every start: after a same-session item change the per-tick recheck
+                // must gate on the CURRENT item's libraries — never item N-1's.
+                track.LibraryIds = libraryIds?.ToArray() ?? Array.Empty<string>();
                 firstBegin = track.Phase == SessionPhase.Idle;
                 track.Phase = SessionPhase.Watching;
             }
@@ -355,9 +370,17 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             }
 
             // §2f: options are re-mapped from the CURRENT configuration at tick start —
-            // ConfigurationChanged takes effect on this snapshot, never mid-tick.
+            // ConfigurationChanged takes effect on this snapshot, never mid-tick. The
+            // recheck mirrors the START gate (user → item type → library) plus the
+            // tick-only schedule: a mid-watch un-pick of ANY of them stops reactions on
+            // the next tick (FIX-1011 R5 — empty EnabledUsers = react to NOTHING until
+            // picked). NowWatching keeps reporting through gate-blocked ticks (F19:
+            // sight ≠ speech) — only the reaction path stops.
             OptionSnapshot snapshot = Snapshot();
-            if (!snapshot.Filter_.ScheduleMatches(now) || !snapshot.Filter_.LibraryMatches(track.LibraryId))
+            if (!snapshot.Filter_.UserMatches(track.UserId)
+                || !snapshot.Filter_.ItemTypeMatches(ItemTypeName(track.Item))
+                || !snapshot.Filter_.LibraryMatches(track.LibraryIds)
+                || !snapshot.Filter_.ScheduleMatches(now))
             {
                 return;
             }

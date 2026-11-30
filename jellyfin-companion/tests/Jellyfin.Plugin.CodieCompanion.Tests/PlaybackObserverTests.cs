@@ -1,7 +1,5 @@
 using Jellyfin.Plugin.CodieCompanion.Playback;
 using Jellyfin.Data.Entities;
-using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using NSubstitute;
@@ -13,47 +11,55 @@ namespace Jellyfin.Plugin.CodieCompanion.Tests;
 /// WAVE3-SPEC §1.4: the observer maps ISessionManager events onto the coordinator and
 /// recovers a session that started BEFORE the plugin loaded (first progress adopts it).
 /// </summary>
+[Collection("BaseItemLibraryManager")] // shared process-wide static: BaseItem.LibraryManager
 public class PlaybackObserverTests
 {
+    private static readonly User Alice = new("alice", "auth-provider", "password-reset-provider") { Id = Guid.NewGuid() };
+
     private static PlaybackProgressEventArgs Args(
         string playSessionId,
         bool paused,
         long positionTicks,
-        BaseItem? item = null,
+        Guid libraryFolderId,
         string deviceId = "device-1")
         => new()
         {
-            Item = item ?? new Movie { Id = Guid.NewGuid(), Name = "Test Movie", ProductionYear = 1982 },
+            Item = FakeLibraryParenting.MovieIn(libraryFolderId),
             PlaySessionId = playSessionId,
             PlaybackPositionTicks = positionTicks,
             IsPaused = paused,
             DeviceId = deviceId,
             MediaSourceId = "source-1",
-            Users = new List<User> { new("alice", "auth-provider", "password-reset-provider") },
+            Users = new List<User> { Alice },
         };
 
-    private static (CoordinatorWorld World, ISessionManager Sessions, PlaybackObserver Observer) Build()
+    private static (CoordinatorWorld World, ISessionManager Sessions, PlaybackObserver Observer) Build(
+        ILibraryManager libraries)
     {
         var world = new CoordinatorWorld();
         var sessions = Substitute.For<ISessionManager>();
-        var observer = new PlaybackObserver(sessions, world.Coordinator);
+        var observer = new PlaybackObserver(sessions, libraries, world.Coordinator);
         return (world, sessions, observer);
     }
 
     [Fact]
     public async Task StartPauseResumeStop_DriveTheCoordinator()
     {
-        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build();
+        Guid folderId = Guid.NewGuid();
+        using var parenting = new FakeLibraryParenting(folderId);
+        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build(parenting.Library);
+        world.Config.Current.EnabledUsers = new[] { Alice.Id.ToString() }; // empty = NONE since the FIX-1011 bounce
+        world.Config.Current.EnabledLibraries = new[] { folderId.ToString("N") }; // strict: the capture must resolve
         using (world)
             await observer.StartAsync(CancellationToken.None);
 
-        sessions.PlaybackStart += Raise.EventWith(new object(), Args("play-1", paused: false, 1000));
+        sessions.PlaybackStart += Raise.EventWith(new object(), Args("play-1", paused: false, 1000, folderId));
         Assert.Equal(SessionPhase.Watching, world.Coordinator.GetPhase("play-1"));
 
-        sessions.PlaybackProgress += Raise.EventWith(new object(), Args("play-1", paused: true, 2000));
+        sessions.PlaybackProgress += Raise.EventWith(new object(), Args("play-1", paused: true, 2000, folderId));
         Assert.Equal(SessionPhase.Suspended, world.Coordinator.GetPhase("play-1"));
 
-        sessions.PlaybackProgress += Raise.EventWith(new object(), Args("play-1", paused: false, 3000));
+        sessions.PlaybackProgress += Raise.EventWith(new object(), Args("play-1", paused: false, 3000, folderId));
         Assert.Equal(SessionPhase.Watching, world.Coordinator.GetPhase("play-1"));
 
         sessions.PlaybackStopped += Raise.EventWith(
@@ -67,14 +73,18 @@ public class PlaybackObserverTests
     [Fact]
     public async Task FirstProgressWithoutAStart_AdoptsTheMidPlaybackSession()
     {
-        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build();
+        Guid folderId = Guid.NewGuid();
+        using var parenting = new FakeLibraryParenting(folderId);
+        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build(parenting.Library);
+        world.Config.Current.EnabledUsers = new[] { Alice.Id.ToString() }; // empty = NONE since the FIX-1011 bounce
+        world.Config.Current.EnabledLibraries = new[] { folderId.ToString("N") }; // strict: the capture must resolve
         using (world)
         {
             await observer.StartAsync(CancellationToken.None);
 
             // The plugin was installed while the movie was already playing: no
             // PlaybackStart will ever arrive — the first progress recovers the session.
-            sessions.PlaybackProgress += Raise.EventWith(new object(), Args("play-2", paused: false, 5000));
+            sessions.PlaybackProgress += Raise.EventWith(new object(), Args("play-2", paused: false, 5000, folderId));
 
             Assert.Equal(SessionPhase.Watching, world.Coordinator.GetPhase("play-2"));
             Assert.Equal("play-2", world.Registry.GetReactionOwner());
@@ -84,13 +94,17 @@ public class PlaybackObserverTests
     [Fact]
     public async Task Start_RejectsSessionsOutsideTheEnabledUsers()
     {
-        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build();
+        // The library gate is OPEN — the rejection must come from the USER gate alone.
+        Guid folderId = Guid.NewGuid();
+        using var parenting = new FakeLibraryParenting(folderId);
+        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build(parenting.Library);
         world.Config.Current.EnabledUsers = new[] { "someone-else" };
+        world.Config.Current.EnabledLibraries = new[] { folderId.ToString("N") };
         using (world)
         {
             await observer.StartAsync(CancellationToken.None);
 
-            sessions.PlaybackStart += Raise.EventWith(new object(), Args("play-3", paused: false, 0));
+            sessions.PlaybackStart += Raise.EventWith(new object(), Args("play-3", paused: false, 0, folderId));
 
             Assert.Null(world.Coordinator.GetPhase("play-3")); // filtered out — Codie watches nothing
         }

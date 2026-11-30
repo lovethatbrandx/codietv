@@ -1,4 +1,4 @@
-# Device bring-up — Codie Jellyfin Companion
+# Device bring-up — CodieTV
 
 How to run the bring-up harness (`tools/Codie.BringUp`) against a real CODE27 device and what each
 probe proves. This settles the device-verification risks **Q1** (multipart signing) and **Q2**

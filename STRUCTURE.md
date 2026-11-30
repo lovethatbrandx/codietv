@@ -1,4 +1,4 @@
-# Codie Jellyfin Companion — Requirements & Project Structure
+# CodieTV — Requirements & Project Structure
 
 Status: v1 definition. No implementation code in this document.
 Implementation status (2026-11-25): Waves 1–2 (Codie.Code27 + BringUp, Capture + Reactions), the config-ui, and Wave 3 (the Jellyfin plugin glue) are **complete, reviewed, and shipped as a tested unit** — all review cycles closed (Wave 1/2 fixes applied and verified, REVIEW-LAURIE dispositions complete, Wave 3 review fixes applied and verified, slop + cleanup cycles complete); the BIGHEAD user-test bounce loops closed with **SHIP on round 2** for config-ui (`jellyfin-companion/docs/REVIEW-USERTEST-R2.md`) and **SHIP on round 3** for Wave 3 (`jellyfin-companion/docs/REVIEW-USERTEST-W3-R3.md`). Solution **522/522 tests green** (Reactions 114 · Code27 148 · Capture 111 · BringUp 23 · Plugin 126), build 0W/0E; artifact packed via `jellyfin-companion/pack.ps1`. Nothing is verified on hardware; the device probe has not run (Q1/Q2/Q3 open — the remaining verification). Platform facts below are verified against Jellyfin `release-10.10.z` source — see `jellyfin-companion/docs/PLATFORM-NOTES.md`.
@@ -81,7 +81,7 @@ codie-stuff/
    ├─ tools/
    │  └─ Codie.BringUp/                   # console bring-up harness (pair/turn/probe/catalog/wsdial — docs/BRINGUP.md)
    ├─ config-ui/                          # vanilla no-build-step config page (app/strings/mock/dev-preview/index/css + README gap log)
-   ├─ dist/                               (built install artifact: CodieCompanion-0.1.0.0.zip — dll + deps + meta.json)
+   ├─ dist/                               (built install artifact: CodieCompanion-0.2.0.0.zip — dll + deps + meta.json)
    └─ docs/
       ├─ CONFIG-UI-SPEC.md               (UX contract: states, §8 strings, §11 page↔server)
       ├─ PLATFORM-NOTES.md / BRINGUP.md   (verified Jellyfin 10.10 facts / harness runbook)
@@ -90,7 +90,7 @@ codie-stuff/
 ```
 
 Naming decisions:
-- **Plugin assembly** `Jellyfin.Plugin.CodieCompanion` follows Jellyfin convention (tooling, manifest conventions, and dashboard expectations line up). Display name: "Codie Jellyfin Companion".
+- **Plugin assembly** `Jellyfin.Plugin.CodieCompanion` follows Jellyfin convention (tooling, manifest conventions, and dashboard expectations line up). Display name: "CodieTV" (owner-ratified 2026-11-29 — renamed from "Codie Jellyfin Companion"; display strings only, the plugin GUID never changes).
 - **The device client is not Jellyfin-namespaced** (`Codie.Code27`): it is the one piece Game Buddy and Stream Play can share later. Same for `Codie.Companion.Capture` and `Codie.Companion.Reactions` — deliberately product-neutral, no Jellyfin types in their public surface.
 - **"Capture", not "Media"**: avoids collision with the CODE27 media-session concept (the v2 extension point). Capture = "get a frame + subtitle window from a media file", nothing else.
 - Four source projects is the right amount of granularity. If `Capture` and `Reactions` want to merge after v1, fine — do it then, not now. If anyone adds a fifth project before v1 ships, I've seen the invoice for it.
@@ -107,6 +107,7 @@ Jellyfin.Plugin.CodieCompanion/
 │  └─ OptionSnapshot.cs             (typed per-tick options: filters, schedule, cadence, feed)
 ├─ Api/
 │  ├─ CodieApiController.cs         (§11: Status, Options, Discover, Pair/Begin|Confirm|Cancel, Unpair, TestReaction)
+│  ├─ UserInfoProbe.cs              (FIX-1011 reflection probe: Id/Username + user enumeration — no compile-time User/Users bind, 10.10 ABI on 10.11.x; PLATFORM-NOTES §12)
 │  └─ StatusResponse.cs             (DTOs — §0b status-code convention pinned by contract tests)
 ├─ Playback/
 │  ├─ WatchCoordinator.cs           (single global cadence loop; Idle→Watching→Suspended→Idle; one tick = one extraction)

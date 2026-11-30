@@ -1,3 +1,4 @@
+using System.Reflection;
 using Codie.Companion.Capture;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -29,6 +30,11 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
         private readonly IMediaSourceManager _mediaSources;
         private readonly ILibraryManager _library;
 
+        private static readonly MethodInfo[] StaticSourcesMethods = typeof(IMediaSourceManager)
+            .GetMethods()
+            .Where(m => m.Name == "GetStaticMediaSources")
+            .ToArray();
+
         public JellyfinMediaSourceResolver(IMediaSourceManager mediaSources, ILibraryManager library)
         {
             _mediaSources = mediaSources ?? throw new ArgumentNullException(nameof(mediaSources));
@@ -41,7 +47,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             ArgumentNullException.ThrowIfNull(item);
 
             IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> sources =
-                _mediaSources.GetStaticMediaSources(item, enablePathSubstitution: false, user: null);
+                GetStaticMediaSources(_mediaSources, item);
             if (sources.Count == 0)
             {
                 return null;
@@ -90,6 +96,49 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 SubtitleStreams = subtitleStreams,
             };
         }
+
+        /// <summary>
+        /// FIX-1011 (bug CLASS): the 10.10 IMediaSourceManager.GetStaticMediaSources signature
+        /// carries a Jellyfin.Data.Entities.User parameter (moved in Jellyfin 10.11.8) — a
+        /// direct call binds the moved type in a MemberRef whose signature embeds it, and this
+        /// whole class then fails to load on 10.11.x (the same class of break as the user list;
+        /// grep cannot see types hidden in other members' signatures). Invoked reflectively by
+        /// name so one binary spans 10.10 / 10.11.8 / 10.11.9+: the user argument is supplied
+        /// as null when the parameter exists, and MediaSourceInfo (Jellyfin.Model) is stable
+        /// and casts cleanly.
+        /// </summary>
+        private static IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> GetStaticMediaSources(
+            IMediaSourceManager manager,
+            BaseItem item)
+        {
+            // FIX-1011 follow-up: selection happens at CALL time so a drifted Jellyfin
+            // signature fails as one named, loggable error — never from the static
+            // initializer, whose TypeInitializationException would poison this type.
+            if (StaticSourcesMethods is not [var method])
+            {
+                throw SignatureChanged($"found {StaticSourcesMethods.Length} GetStaticMediaSources overloads, expected 1");
+            }
+
+            ParameterInfo[] parameters = method.GetParameters();
+            if (parameters.Length is not (2 or 3)
+                || parameters[0].ParameterType != typeof(BaseItem)
+                || parameters[1].ParameterType != typeof(bool))
+            {
+                throw SignatureChanged(
+                    $"parameters are ({string.Join(", ", parameters.Select(p => p.ParameterType.Name))})");
+            }
+
+            object?[] arguments = parameters.Length == 3
+                ? new object?[] { item, false, null }
+                : new object?[] { item, false };
+            return (IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo>)method.Invoke(manager, arguments)!;
+        }
+
+        /// <summary>The one drift error for this call site: named, loggable, actionable.</summary>
+        private static InvalidOperationException SignatureChanged(string detail)
+            => new(
+                "IMediaSourceManager.GetStaticMediaSources signature changed on this Jellyfin version "
+                + $"({detail}) — update JellyfinMediaSourceResolver.GetStaticMediaSources (FIX-1011)");
 
         /// <summary>Item identity for the watch log — no Jellyfin types cross the seam.</summary>
         public static Codie.Companion.Reactions.MediaItemInfo ToMediaItem(BaseItem item)

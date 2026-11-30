@@ -161,7 +161,9 @@ public class ControllerContractTests
 
     private static readonly JsonSerializerOptions NullIgnoring = new()
     {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, // matches JsonDefaults in production
+        // Test-local null-omitting projection for shape assertions — NOT a claim about the
+        // host serializer's null handling (unverified; the wire may emit "key": null).
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
     private static string JsonOf(object? value) => JsonSerializer.Serialize(value, NullIgnoring);
@@ -465,5 +467,61 @@ public class ControllerContractTests
         var body = Assert.IsType<OptionsResponse>(Assert.IsType<OkObjectResult>(result).Value);
         Assert.Equal(string.Empty, body.IntegrationId);
         Assert.Equal(0, world.Config.SaveCount); // a read never writes config
+    }
+
+    /* ---------------- Options fail-loud (FIX-1011 R2) ---------------- */
+
+    [Fact]
+    public void Options_WhenTheUsersLeafFails_Is500WithErrCode_NeverAnEmptyList()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.UserManager.Users.Returns(_ => throw new MissingMethodException("IUserManager.get_Users()"));
+
+        IActionResult result = world.Controller.GetOptions();
+
+        AssertOptionsUnavailable(result);
+    }
+
+    [Fact]
+    public void Options_WhenTheLibrariesLeafFails_Is500WithErrCode_NeverAnEmptyList()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.Library.GetVirtualFolders().Returns(_ => throw new MissingMethodException("ILibraryManager.GetVirtualFolders()"));
+
+        IActionResult result = world.Controller.GetOptions();
+
+        AssertOptionsUnavailable(result);
+    }
+
+    [Fact]
+    public void Options_WhenTheLanguagesLeafFails_Is500WithErrCode_NeverAnEmptyList()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.Localization.GetCultures().Returns(_ => throw new MissingMethodException("ILocalizationManager.GetCultures()"));
+
+        IActionResult result = world.Controller.GetOptions();
+
+        AssertOptionsUnavailable(result);
+    }
+
+    /// <summary>FIX-1011 fail-loud contract: any options leaf failure is
+    /// 500 { errCode:"options-unavailable" } — never a 200 with partial/empty lists (which
+    /// would silently re-anchor the UI's EnabledLibraries/EnabledUsers to blanks) and never
+    /// a legacy error string VALUE / integrationId in the body (§0b vocabulary). The
+    /// key-presence asserts below are scoped to the local WhenWritingNull projection; the
+    /// serializer-independent contract is Assert.Null(body.Error) and the body type.</summary>
+    private static void AssertOptionsUnavailable(IActionResult result)
+    {
+        Assert.IsNotType<OkObjectResult>(result);
+        ObjectResult obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(500, obj.StatusCode);
+        Assert.IsNotType<ProblemDetails>(obj.Value);
+        var body = Assert.IsType<ActionErrorResponse>(obj.Value);
+        Assert.Equal("options-unavailable", body.ErrCode);
+        Assert.Null(body.Error);
+        string json = JsonOf(body);
+        Assert.Contains("errCode", json);
+        Assert.DoesNotContain("error", json);
+        Assert.DoesNotContain("integrationId", json);
     }
 }

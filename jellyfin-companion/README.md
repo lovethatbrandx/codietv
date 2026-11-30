@@ -1,4 +1,4 @@
-# Codie Jellyfin Companion
+# CodieTV
 
 A Jellyfin plugin that makes a CODE27 device (a "Codie") watch movies with you: while a movie or episode
 plays, the plugin sends the device a frame from the media file plus recent subtitle context, and the Codie
@@ -13,8 +13,8 @@ harness, the standalone config-ui, and the Jellyfin plugin glue (`Jellyfin.Plugi
 the §11 controller, pairing + firmware gates, the playback coordinator, the tool-integration host,
 the conversation-context feed, and memory cards) — through review cycles, slop/cleanup cycles,
 and two BIGHEAD user-test bounce loops (**SHIP** on round 2 for config-ui;
-**SHIP** on round 3 for Wave 3). `dotnet test` → **567/567 green**
-(Reactions 114 · Code27 156 · Capture 111 · BringUp 23 · Plugin 163), build 0W/0E.
+**SHIP** on round 3 for Wave 3). `dotnet test` → **608/608 green**
+(Reactions 114 · Code27 156 · Capture 111 · BringUp 23 · Plugin 204), build 0W/0E.
 **Not yet run**: the hardware probe on a real device (Q1/Q2/Q3 in [`../STRUCTURE.md`](../STRUCTURE.md) §6)
 — the remaining verification.
 
@@ -28,16 +28,16 @@ and two BIGHEAD user-test bounce loops (**SHIP** on round 2 for config-ui;
 | `src/Jellyfin.Plugin.CodieCompanion/` | the Jellyfin plugin — composition root + Jellyfin-facing glue (Wave 3) |
 | `config-ui/` | the config page: vanilla JS/CSS, no build step — see its [README](config-ui/README.md) |
 | `tools/Codie.BringUp/` | device bring-up CLI (`pair`, `sys`, `turn`, `imageturn`, `probe`, `catalog`, `wsdial`) |
-| `tests/` | 5 test suites: Code27 (156), Capture (111), Reactions (114), BringUp (23), plugin (163) |
+| `tests/` | 5 test suites: Code27 (156), Capture (111), Reactions (114), BringUp (23), plugin (204) |
 | `docs/` | specs (config page, Wave 3), install runbook, bring-up guide, platform notes, review history |
 
 ## Build & test
 
 ```powershell
 dotnet build Codie.Companion.sln    # 0 warnings / 0 errors
-dotnet test  Codie.Companion.sln    # 567 passed
+dotnet test  Codie.Companion.sln    # 608 passed
 .\pack.ps1                          # release artifact: build → test → stage → GUID-verify →
-                                    # pack → verify → dist\CodieCompanion-0.1.0.0.zip
+                                    # pack → verify → dist\CodieCompanion-0.2.0.0.zip
 ```
 
 Run `.\pack.ps1` **before installing** — it is the release gate, and a red run leaves **no**

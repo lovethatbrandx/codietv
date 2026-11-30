@@ -63,6 +63,19 @@
   const apiGet = path => apiRequest('GET', path);
   const apiPost = (path, payload) => apiRequest('POST', path, payload ?? {});
 
+  /* Structural contract for GET /CodieCompanion/Options. The C# controller
+     guarantees this shape; a violating body is treated as a failed load
+     (FIX-1011 polish) — it must never reach the renderers, whose mid-render
+     abort would leave rows vanished and the static HTML "Everyone ✓" standing
+     over nothing. */
+  function optionsShapeOk(body) {
+    if (!body || typeof body !== 'object') return false;
+    if (body.integrationId != null && typeof body.integrationId !== 'string') return false;
+    const listOk = (list, idKey) => Array.isArray(list)
+      && list.every(e => e && typeof e === 'object' && typeof e[idKey] === 'string' && typeof e.name === 'string');
+    return listOk(body.libraries, 'id') && listOk(body.users, 'id') && listOk(body.languages, 'code');
+  }
+
   const api = {
     status: () => apiGet('/CodieCompanion/Status'),
     discover: () => apiPost('/CodieCompanion/Discover'),
@@ -71,7 +84,10 @@
     pairCancel: () => apiPost('/CodieCompanion/Pair/Cancel'),
     unpair: () => apiPost('/CodieCompanion/Unpair'),
     testReaction: () => apiPost('/CodieCompanion/TestReaction'),
-    options: () => apiGet('/CodieCompanion/Options'),
+    options: () => apiGet('/CodieCompanion/Options').then(body => {
+      if (!optionsShapeOk(body)) throw new Error('options contract violation');
+      return body;
+    }),
     loadConfig: () => window.ApiClient.getPluginConfiguration(PLUGIN_ID),
     saveConfig: cfg => {
       // Never write a config we never read — that would clobber the plugin's
@@ -93,6 +109,8 @@
   let config = {};
   let savedConfig = {};
   let options = { libraries: [], users: [], languages: [], integrationId: '' };
+  let optionsFailed = false; // Options failed to load — its lists are unavailable and never presented as real
+  let optionsGen = 0; // fetch generation: only the latest Options fetch may write the shared state
   let status = null;
   let dirty = false;
   let configLoaded = false; // false = settings never loaded; the page must not pretend otherwise
@@ -281,7 +299,7 @@
   function fillLanguageSelect(id, autoKey) {
     const sel = $(id);
     const opts = [Object.assign(document.createElement('option'), { value: 'auto', textContent: t(autoKey) })];
-    for (const lang of options.languages) {
+    for (const lang of optionEntries(options.languages, 'code')) {
       opts.push(Object.assign(document.createElement('option'), { value: lang.code, textContent: lang.name }));
     }
     const current = sel.value;
@@ -389,13 +407,15 @@
   function renderLibraryList() {
     const wrap = $('lib-list');
     const selected = new Set(config.EnabledLibraries || []);
-    wrap.replaceChildren(...options.libraries.map(lib => {
+    wrap.replaceChildren(...optionEntries(options.libraries, 'id').map(lib => {
       const label = el('label', 'emby-checkbox checkboxContainer-withDescription');
       const input = el('input');
       input.type = 'checkbox';
       input.checked = selected.has(lib.id);
+      input.disabled = optionsFailed; // degraded → read-only: EnabledLibraries survives verbatim on Save (FIX-1011 R4)
       input.dataset.configKey = 'EnabledLibraries';
       input.addEventListener('change', () => {
+        if (optionsFailed) return; // a degraded row can never write (hostile-write bar, bounce fix)
         const set = new Set(config.EnabledLibraries || []);
         if (input.checked) set.add(lib.id); else set.delete(lib.id);
         config.EnabledLibraries = [...set];
@@ -405,21 +425,57 @@
       label.append(input, el('span', null, lib.name));
       return label;
     }));
-    $('watch-empty').hidden = (config.EnabledLibraries || []).length > 0;
+    // The empty hint lies in the degraded state — the truth is "couldn't load",
+    // not "you picked nothing" (FIX-1011 R4); the §8 load copy carries it.
+    $('watch-empty').hidden = optionsFailed || (config.EnabledLibraries || []).length > 0;
+  }
+
+  /* FIX-1011 polish (defensive hardening): contract-violating Options bodies
+     are rejected at ingestion (`optionsShapeOk`), but every render read still
+     goes through this accessor — a bad array or entry must never throw
+     mid-render. Entries without a usable id/code and name are simply absent. */
+  const optionEntries = (list, idKey) => (Array.isArray(list) ? list : [])
+    .filter(e => e && typeof e === 'object' && typeof e[idKey] === 'string' && typeof e.name === 'string');
+
+  /* Degraded (Options failed) or empty/unusable — neither may assert
+     "Everyone" (FIX-1011 R4). */
+  const usersDegraded = () => optionsFailed || optionEntries(options.users, 'id').length === 0;
+
+  /* §4.1 "Everyone" model: checked = all ticked and the list greyed; un-checked
+     = the list is handed to individual editing ("Codie only comments for the
+     people you tick"). The master asserts ONLY from a complete selection on a
+     non-empty, loaded list — `[].every(...)` is true on a degraded/empty list
+     and would claim Everyone over a selection we cannot see. `individualEdit`
+     is the user's own mode: once they un-check the master or edit a row, the
+     derive must never grey the list over their editing (bounce fix). */
+  let individualEdit = false;
+
+  function everyoneAsserted() {
+    return !usersDegraded() && !individualEdit
+      && optionEntries(options.users, 'id').every(u => (config.EnabledUsers || []).includes(u.id));
   }
 
   function renderUserList() {
     const wrap = $('user-list');
     const selected = new Set(config.EnabledUsers || []);
-    const everyone = options.users.every(u => selected.has(u.id));
+    // Degraded/empty → the master and every per-user box are disabled, so
+    // nothing can write a selection (FIX-1011 R4).
+    const degraded = usersDegraded();
+    const everyone = everyoneAsserted();
     $('users-everyone').checked = everyone;
-    wrap.replaceChildren(...options.users.map(user => {
+    $('users-everyone').disabled = degraded;
+    wrap.replaceChildren(...optionEntries(options.users, 'id').map(user => {
       const label = el('label', 'emby-checkbox');
       const input = el('input');
       input.type = 'checkbox';
       input.checked = selected.has(user.id);
-      input.disabled = everyone;
+      input.disabled = everyone || degraded;
       input.addEventListener('change', () => {
+        // Hostile-write bar (bounce fix): a degraded or Everyone-greyed row can
+        // never write a selection, however the event arrived. Editing a row is
+        // individual-editing intent (§4.1) — the derive must respect it.
+        if (usersDegraded() || everyoneAsserted()) return;
+        individualEdit = true;
         const set = new Set(config.EnabledUsers || []);
         if (input.checked) set.add(user.id); else set.delete(user.id);
         config.EnabledUsers = [...set];
@@ -430,7 +486,17 @@
     }));
   }
   $('users-everyone').addEventListener('change', () => {
-    if ($('users-everyone').checked) config.EnabledUsers = options.users.map(u => u.id);
+    // Second lock behind the disabled master (FIX-1011 R4): never assert
+    // Everyone from a degraded/empty list — the write would store `[]` over the
+    // real selection (`[]` = react to nobody under the current empty-set
+    // semantics).
+    if (usersDegraded()) return;
+    // §4.1: the master is also a mode switch. Checking asserts everyone and
+    // greys the rows; unchecking TAKES — it hands the list to individual
+    // editing and the derive-on-render must not snap the master back over it.
+    const checked = $('users-everyone').checked;
+    individualEdit = !checked;
+    if (checked) config.EnabledUsers = optionEntries(options.users, 'id').map(u => u.id);
     markDirty();
     renderUserList();
   });
@@ -579,14 +645,38 @@
     if (enteringPaired) refreshOptions();
   }
 
+  /* Options is the only source for the library/user/language lists. When it
+     fails they are unavailable: the renderers above go degraded and the §8
+     load copy is surfaced here — ONE notice shared by the boot() and
+     refreshOptions() failure paths (FIX-1011 R3). `gen` fences stale fetches:
+     a slow failure must never degrade lists a newer fetch already restored. */
+  function markOptionsLoadFailed(gen) {
+    if (gen !== optionsGen) return;
+    optionsFailed = true;
+    saveStatusText(t('cfg.load-failed'), 'error');
+  }
+
   /* Re-fetch Options on entering the paired state (it carries integrationId).
-     On failure keep the boot-era lists and fall back to config.IntegrationId —
-     the same server-side value the Options endpoint reads. */
+     On failure the lists stay unavailable (degraded render + notice above) and
+     `renderIntegrationId()` falls back to config.IntegrationId — the same
+     server-side value the Options endpoint reads. */
   async function refreshOptions() {
+    const gen = ++optionsGen;
     try {
-      options = await api.options();
+      const opts = await api.options();
+      if (gen !== optionsGen) return; // stale result — a newer Options fetch owns the shared state
+      options = opts;
+      if (optionsFailed) {
+        optionsFailed = false;
+        // The lists are real again — retire OUR load notice, and only ours: the
+        // same §8 copy also covers a failed config read, whose notice is still
+        // the truth while `configLoaded` is false.
+        if (configLoaded && $('save-status').textContent === t('cfg.load-failed')) {
+          saveStatusText(dirty ? t('cfg.unsaved') : '');
+        }
+      }
     } catch {
-      options = { ...options, integrationId: options.integrationId || config.IntegrationId || '' };
+      markOptionsLoadFailed(gen);
     }
     fillLanguageSelect('comment-language', 'lang.auto');
     fillLanguageSelect('subs-lang', 'cfg.subs-lang-auto');
@@ -1473,7 +1563,12 @@
         survived = true;
       }
       dirty = survived;
-      saveStatusText(survived ? t('cfg.unsaved') : '');
+      // While the Options lists are degraded, the load notice owns the bar
+      // (FIX-1011 polish): a config re-read must not wipe the only explanation
+      // for greyed lists — it retires only when Options itself recovers.
+      if (!(optionsFailed && $('save-status').textContent === t('cfg.load-failed'))) {
+        saveStatusText(survived ? t('cfg.unsaved') : '');
+      }
       if (!wasLoaded) $('save').disabled = false; // a successful read ends the load-failed state
       syncForm();
       renderToolState();
@@ -1670,8 +1765,14 @@
   /* ================= boot ================= */
   async function boot() {
     try {
-      const [loaded, opts] = await Promise.all([api.loadConfig(), api.options().catch(() => options)]);
-      options = opts;
+      // Options failing is not a boot failure: the config still loads and saves,
+      // the lists just render degraded (FIX-1011 R3).
+      const gen = ++optionsGen;
+      const [loaded, opts] = await Promise.all([
+        api.loadConfig(),
+        api.options().catch(() => { markOptionsLoadFailed(gen); return options; }),
+      ]);
+      if (gen === optionsGen) options = opts; // a newer Options fetch owns the lists — never clobber it
       adoptLoadedConfig(loaded);
     } catch {
       // Honest load-failure state: §5 defaults on the form, a LOAD error in the

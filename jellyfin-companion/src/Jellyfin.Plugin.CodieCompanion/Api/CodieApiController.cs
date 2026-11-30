@@ -201,39 +201,24 @@ namespace Jellyfin.Plugin.CodieCompanion.Api
             }
         }
 
-        /// <summary>GET /CodieCompanion/Options — library/user/language lists for "What it watches" (§2g).</summary>
+        /// <summary>
+        /// GET /CodieCompanion/Options — library/user/language lists for "What it watches" (§2g).
+        /// Fail-loud (FIX-1011 R2): any leaf failure is 500 { errCode:"options-unavailable" },
+        /// never a 200 with partial/empty lists — the UI then preserves the configured
+        /// EnabledLibraries/EnabledUsers instead of silently re-reading blanks.
+        /// </summary>
         [HttpGet("Options")]
         public IActionResult GetOptions()
         {
             try
             {
-                var libraries = _libraryManager.GetVirtualFolders()
-                    .Where(v => !string.IsNullOrEmpty(v.ItemId))
-                    .Select(v => new IdNamePair { Id = v.ItemId!, Name = v.Name ?? string.Empty })
-                    .ToList();
-
-                var users = _userManager.Users
-                    .Select(u => new IdNamePair { Id = u.Id.ToString(), Name = u.Username ?? string.Empty })
-                    .Where(u => u.Name.Length > 0)
-                    .ToList();
-
-                // One entry per language code: GetCultures() returns per-locale rows
-                // (en-us, en-gb …) and the select binds one option per code. TWO-letter
-                // ISO codes only: PromptBuilder's LanguageCap ("ja"/"zh") and the
-                // subtitle language preference both match on them — three-letter codes
-                // ("eng") silently fall back to English on every reaction.
-                var languages = _localizationManager.GetCultures()
-                    .Select(c => new CodeNamePair
-                    {
-                        Code = !string.IsNullOrEmpty(c.TwoLetterISOLanguageName)
-                            ? c.TwoLetterISOLanguageName
-                            : c.ThreeLetterISOLanguageName ?? c.Name ?? string.Empty,
-                        Name = c.DisplayName ?? c.Name ?? string.Empty,
-                    })
-                    .GroupBy(c => c.Code, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => g.First())
-                    .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                // Each list is built in its own leaf, invoked from inside this try (FIX-1011):
+                // a MissingMethodException/TypeLoadException from a moved Jellyfin member
+                // throws at the LEAF's method load and is catchable here, whereas a risky call
+                // in GetOptions' own body fails at GetOptions' load and escapes the catch.
+                List<IdNamePair> libraries = BuildLeaf(nameof(BuildLibraries), BuildLibraries);
+                List<IdNamePair> users = BuildLeaf(nameof(BuildUsers), BuildUsers);
+                List<CodeNamePair> languages = BuildLeaf(nameof(BuildLanguages), BuildLanguages);
 
                 return Ok(new OptionsResponse
                 {
@@ -241,14 +226,67 @@ namespace Jellyfin.Plugin.CodieCompanion.Api
                     Users = users,
                     Languages = languages,
                     // Generated once at Pair/Confirm (setup); GET never writes config — a
-                    // read must not race a user's save.
+                    // read must not race a user's save. Survives on the error path via the
+                    // UI's config.IntegrationId fallback — never in the error body (§0b).
                     IntegrationId = _config.Current.IntegrationId ?? string.Empty,
                 });
             }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "options listing failed");
-                return StatusCode(500, new ActionErrorResponse { Error = "options unavailable" });
+                return StatusCode(500, new ActionErrorResponse { ErrCode = "options-unavailable" });
+            }
+        }
+
+        /// <summary>Users leaf (FIX-1011 R2): the user model moved in Jellyfin 10.11 — the
+        /// probe reads Id/Username without binding the moved type, in the ONE canonical id
+        /// format shared with PlaybackObserver's capture path (the per-user gate depends
+        /// on the two being byte-identical).</summary>
+        private List<IdNamePair> BuildUsers()
+            => UserInfoProbe.EnumerateUsers(_userManager)
+                .Select(u => new IdNamePair { Id = u.Id, Name = u.Username ?? string.Empty })
+                .Where(u => u.Name.Length > 0)
+                .ToList();
+
+        /// <summary>Libraries leaf (FIX-1011 R2): ILibraryManager is stable across 10.10/10.11.</summary>
+        private List<IdNamePair> BuildLibraries()
+            => _libraryManager.GetVirtualFolders()
+                .Where(v => !string.IsNullOrEmpty(v.ItemId))
+                .Select(v => new IdNamePair { Id = v.ItemId!, Name = v.Name ?? string.Empty })
+                .ToList();
+
+        /// <summary>
+        /// Languages leaf (FIX-1011 R2). One entry per language code: GetCultures() returns
+        /// per-locale rows (en-us, en-gb …) and the select binds one option per code.
+        /// TWO-letter ISO codes only: PromptBuilder's LanguageCap ("ja"/"zh") and the
+        /// subtitle language preference both match on them — three-letter codes ("eng")
+        /// silently fall back to English on every reaction.
+        /// </summary>
+        private List<CodeNamePair> BuildLanguages()
+            => _localizationManager.GetCultures()
+                .Select(c => new CodeNamePair
+                {
+                    Code = !string.IsNullOrEmpty(c.TwoLetterISOLanguageName)
+                        ? c.TwoLetterISOLanguageName
+                        : c.ThreeLetterISOLanguageName ?? c.Name ?? string.Empty,
+                    Name = c.DisplayName ?? c.Name ?? string.Empty,
+                })
+                .GroupBy(c => c.Code, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        /// <summary>Runs one options leaf and names it in the server log when it fails (R2).</summary>
+        private T BuildLeaf<T>(string leaf, Func<T> build)
+        {
+            try
+            {
+                return build();
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "options leaf {Leaf} failed", leaf);
+                throw;
             }
         }
 

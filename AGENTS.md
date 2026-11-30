@@ -1,9 +1,10 @@
-# AGENTS.md — CodieTube (CodieCompanion)
+# AGENTS.md — CodieTV (CodieCompanion)
 
 Jellyfin plugin (C#/.NET 8, in-process) that makes a CODE27 Codie device react to what's
 being watched (ffmpeg frame grabs + subtitle context → in-character comments) plus recall
-tools. Working name **CodieTube** (Discord poll open — display-rename wave pending; the
-plugin GUID must NEVER change). Distributed as a "spellbook" on CodieHub.
+tools. Name settled 2026-11-29 by the owner: **CodieTV** (was working name CodieTube — which
+lives on in code/docs until the display-rename wave runs; the plugin GUID must NEVER change).
+Distributed as a "spellbook" on CodieHub.
 
 ## Repo layout (this directory = repo root)
 
@@ -15,6 +16,7 @@ plugin GUID must NEVER change). Distributed as a "spellbook" on CodieHub.
   (request signing, tool catalog, memory cards, media sessions).
 - `CodieGameBuddySource-0.1.21/` — third-party reference only. Its
   `codie_host/src/agentd/tools/catalog.mjs` mirrors the device's catalog validation rules.
+- `.opencode/skills/code27-api/` — `@code27-api` skill: packaged device API knowledge (signing, routes, gotchas) for future sessions.
 - Gitignored forever: `CodieGameBuddySource-*`, `codie_stream_play/`, `twitter_read_play/`,
   `bin/`, `obj/`, `dist/`, `*.zip`, `*.log`. Never commit them.
 
@@ -34,7 +36,7 @@ plugin GUID must NEVER change). Distributed as a "spellbook" on CodieHub.
 - `cd jellyfin-companion; .\pack.ps1` — THE release gate: build → test → stage →
   GUID-verify → pack → reopen+set-compare. **A red run leaves NO zip** (fail-closed).
 - `dotnet test` for speed. `dotnet format --verify-no-changes` must exit 0.
-- Test baseline: **567/567**. Known flaky tests (re-run before concluding red):
+- Test baseline: **608/608**. Known flaky tests (re-run before concluding red):
   `FrameExtractorTests.cs:413`, `ToolIntegrationHostTests.cs:64`.
 - Windows/PowerShell environment; git's LF→CRLF warnings are normal (autocrlf).
 
@@ -68,17 +70,74 @@ them.
 
 ## Current state (update this section when it drifts)
 
+- **Released 2026-11-29 evening — CodieTV 0.2.0.0** (`dist\CodieCompanion-0.2.0.0.zip`): the rename
+  wave (owner: "CodieTV everywhere" — plugin display name, page titles, meta.json, CodieHub manifest;
+  version 0.1.0.0 → 0.2.0.0; manifest timestamps → 2026-11-29; GUID `7f3c9d21-…` byte-untouched, so
+  installs upgrade in place). Full tail run (review caught a runbook pointing at the stale pre-rename
+  zip — deleted; slop caught three "Codie Companion" H1 ducks; cleaner swept; Big Head SHIP with
+  DLL byte-scan + meta.json verification). Everything below shipped earlier the same day.
+- **Shipped 2026-11-29 (BUG-1129 wave, 2 lanes + 1 bounce each):** — **LIVE ACCEPTANCE PASSED same
+  day**: Codie comments on live TV playback (real tree, real gate, real hardware). (1) **Library-gate capture fix** —
+  capture was `GetTopParent()?.Id`, which is NULL on every real Jellyfin tree (CollectionFolder under
+  UserRootFolder has no `IsTopParent`) → **every playback session was silently rejected** (Codie never
+  commented; the Channel-based test fixture masked it). Now `ILibraryManager.GetCollectionFolders(item)`
+  → CollectionFolder ids "N", whole-set **any-of**, strict fail-closed (PLATFORM-NOTES §14). Tick recheck
+  now mirrors the start gate (user + item-type added — R5 "empty users = react to nothing" now enforces
+  mid-watch, stops within one tick); gate-rejected re-start runs the full stop (no zombie track reacting
+  to the previous item's media); `Track.LibraryIds` refreshes on same-session item changes. Tests rebuilt
+  on REAL tree shapes; the regression pin asserts `GetTopParent()` IS null on real trees. (2) **config-ui
+  CSS wave** — checkbox/label rows vs Jellyfin 10.11 dashboard collision (legacy label-class markup vs
+  repurposed `.emby-checkbox` = hidden input; rows misaligned/wrapped, toggles invisible) + long-name
+  overflow clamp (unbreakable names blew out rows → page scrollbar). Dev repro shim added (unshippable,
+  verified 3 ways). **Test baseline 608/608** (593 + 15 new). Big Head SHIP on both lanes. Also: `@code27-api`
+  skill authored (`.opencode/skills/code27-api/` — device API knowledge for future sessions) and the
+  product name settled: **CodieTV**.
+- **Shipped 2026-11-26 (FIX-1011):** Jellyfin 10.11.x user-model-drift wave + 1 bounce round.
+  Fixed the broken watch→react pipeline + blank dropdowns on 10.11.x (reflection anti-corruption
+  probe `Api/UserInfoProbe.cs`, no compile-time `User`/`Users` bind, 10.10 ABI kept), fail-loud
+  `GET /Options` → `500 { errCode:"options-unavailable" }`, strict library gate (react only to
+  picked libs), friend-gate (pick just-yourself; empty = follow no one), playlist-safe (playlist
+  items resolve to their media's library). **Owner-ratified flip:** empty `EnabledLibraries`/
+  `EnabledUsers` = **NONE** (react to nothing until picked) — WAVE3-SPEC §2g WORDING PENDING owner
+  sign-off. Config-ui: error surfacing (`cfg.load-failed` reuse), "Everyone" toggle fixed,
+  hostile-write bar, empty=none rendering, race fence, malformed-shape tolerance. **Test baseline
+  593/593** (567 + 26). Big Head **SHIP**.
 - **Shipped 2026-11-26:** 3-bug live-hardware wave + 1 bounce round (firmware gate probe,
   unpair characterId, catalog schema validation, executor ownership race). 567/567, pack
   green, format clean, Big Head SHIP.
 - **Remote:** `github.com/lovethatbrandx/codietube` (private). The gh fine-grained PAT
   cannot see it (selected-repos list predates the repo) — git works via Git Credential
   Manager; add the repo to the PAT's access list to use `gh` CLI on it.
-- **Pending owner decisions:** install + live pair test; CodieTube poll close → rename wave
-  (display strings only); MINORs (in-repo regression tests for the executor race — currently
-  pinned only by Big Head's temp harness; `_everReady`/`deadPeer` tech-row nuance); errata
-  ratification across R1/R2/W3; two old config-ui MINORs (pack-gate timing flakes,
-  in-flight-Save keystroke edge).
+- **Pending owner decisions:** ~~install + live acceptance~~ **ALL THREE BEHAVIORAL CHECKS PASSED
+  2026-11-29** (reacts on live playback ✓; friend streams silent ✓ — amenacingcricket/Big D ignored
+  on their devices; un-pick mid-watch → silence within a tick ✓); remaining: Q1–Q3 hardware checks
+  (multipart chat-turn signing, `image_text` shape, subtitle coverage — whenever convenient); WAVE3-SPEC §2g
+  empty=NONE wording sign-off (behavior ratified, exact words pending) + §2g multi-library **any-of**
+  wording ratification (implemented + tested, wording silent on multi-library items); same-session
+  cross-content recall leak (recall tools quote the previous item ~2 min after a queue advance — fix
+  if wanted; series-continuity may be intended); CSS wrap-quality MINOR (period-hyphen names break
+  mid-word on mobile — `overflow-wrap: anywhere` trade-off; polite fix needs JS `<wbr>`); `cfg.lists-unavailable`
+  copy gap-report (interim `cfg.load-failed` reused); ~~CodieTube poll close → rename~~ **SHIPPED
+  2026-11-29 evening: CodieTV 0.2.0.0 released** (display strings + version + timestamps renamed;
+  GUID unchanged, in-place upgrade; stale 0.1.0.0 artifact deleted); MINORs (in-repo regression tests for the executor race — currently pinned only by
+  Big Head's temp harness; `_everReady`/`deadPeer` tech-row nuance); errata ratification across
+  R1/R2/W3; two old config-ui MINORs (pack-gate timing flakes, in-flight-Save keystroke edge);
+  deferred 10.11 retarget + `targetAbi`-loader question (later wave).
+- **Owner roadmap (captured 2026-11-29, not scheduled):** (1) **Plex support** and (2) **Kodi
+  support** — new watch→react frontends over the Reactions core (Jellyfin pipeline is
+  server-event-driven; Plex = webhooks/notifications, Kodi = JSON-RPC/event clients — spike each
+  first); (3) **tray/menubar companion app** — desktop toggle for the plugin (ambient on/off etc.);
+  (4) **cold-open title greeting** — SPEC'D already (`docs/FEATURE-COLD-OPEN-BRIEF.md`, owner's
+  shaping answers captured 2026-11-26; blocker FIX-1011-USERS shipped today → ready to schedule;
+  one open definition: the "new thing vs continue" binge window; needs one §8 copy gap-report);
+  (5) **Netflix / YouTube / Crunchyroll support** — investigation only for now (no server-side
+  session model; likely per-platform capture agents — browser extension / TV-side hooks; spike
+  before scoping). Companion brief also queued: `docs/FEATURE-SCENE-CADENCE-BRIEF.md`. (6)
+  **Local-network-only commenting** (owner, 2026-11-29 evening): IP allowlist gate on the session's
+  `RemoteEndPoint` — comment only for LAN playback (remote streams silent; "phone on WiFi" falls out
+  of the same rule); CIDR config + `WatchFilter` predicate at start gate + tick recheck, fail-closed;
+  spike-check the reverse-proxy X-Forwarded-For classification first (channelz domain vs direct LAN);
+  needs one §8 copy gap-report. Small wave.
 - **Temp test suites** live in `%TEMP%\opencode\` (uitest = jsdom, bighead = Playwright,
   bighead\harness = executor-race harness) — they die with sessions and are NOT in the repo.
 - Playwright runs: kill stale python servers on port 8741 first (stale ones cause FATAL).

@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dev-dashboard-shim — 10.11 checkbox collision repro (NOT shipped)</title>
+<!--
+  DEV-ONLY repro shim for the Jellyfin 10.11 dashboard-CSS collision
+  (checkbox rows misaligning / wrapping / invisible). NOT product, NOT packed:
+  the csproj embeds config-ui by exact whitelist (config.css, strings.js,
+  mock.js, app.js, dev-preview.js) so this file never ships.
+
+  Why the normal harness can't show this bug: `index.html?dev=1` does NOT load
+  Jellyfin's dashboard CSS, so the collision is invisible there. This page
+  loads the REAL 10.11 rules (verbatim from
+  https://raw.githubusercontent.com/jellyfin/jellyfin-web/release-10.11.z/src/elements/emby-checkbox/emby-checkbox.scss)
+  BEFORE our config.css — the same order the dashboard applies them — and
+  renders representative rows in a ~600px panel:
+
+    * `.checkbox-list` rows with the EXACT shapes app.js builds:
+      library rows `label.emby-checkbox.checkboxContainer-withDescription`
+      (app.js renderLibraryList) and user rows `label.emby-checkbox`
+      (app.js renderUserList), with the multi-word names from the bug report
+    * a standalone `.checkboxContainer-withDescription` row
+    * standalone toggles outside any list: the "Everyone"-style master
+      (checked), a checked one and a disabled one
+
+  All visible strings are fixture labels or verbatim strings.js product copy.
+  Expected BEFORE (pre-fix config.css): list rows visible but squeezed to
+  min-content ("Adam" over "Bomb"), library rows stacked input-above-text,
+  rows colliding, standalone toggles invisible. Expected AFTER: every row a
+  single line, checkbox vertically centered with its text, all toggles visible.
+-->
+<style id="jellyfin-10-11-emby-checkbox">
+/* ==== verbatim jellyfin-web release-10.11.z emby-checkbox.scss ==== */
+.emby-checkbox-label {
+    position: relative;
+    z-index: 1;
+    vertical-align: middle;
+    display: inline-flex;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    padding-left: 2.4em;
+    align-items: center;
+    height: 2.35em;
+    cursor: pointer;
+}
+
+.checkboxFieldDescription {
+    padding-left: 2.4em;
+}
+
+.checkboxContainer {
+    margin-bottom: 1.8em;
+    display: flex;
+}
+
+.checkboxListContainer {
+    margin-bottom: 1.8em;
+}
+
+.checkboxContainer-withDescription {
+    flex-direction: column;
+}
+
+.emby-checkbox {
+    position: absolute;
+
+    /* This is for focusing purposes, so the focusManager doesn't skip over it */
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    appearance: none;
+    border: none;
+}
+
+.checkboxOutline {
+    position: absolute;
+    top: 3px;
+    left: 0;
+    box-sizing: border-box;
+    width: 1.83em;
+    height: 1.83em;
+    margin: 0;
+    overflow: hidden;
+    border: 0.14em solid currentcolor;
+    border-radius: 0.14em;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.checkboxIcon {
+    font-size: 1.6em;
+    color: #fff;
+}
+
+.checkboxIcon-checked,
+.emby-checkbox-label .checkboxIcon-checked {
+    display: none;
+}
+
+.emby-checkbox:checked + span + .checkboxOutline > .checkboxIcon-checked {
+    /* background color set by theme */
+    display: flex !important;
+}
+
+.emby-checkbox:checked + span + .checkboxOutline > .checkboxIcon-unchecked {
+    /* background color set by theme */
+    display: none !important;
+}
+
+.emby-checkbox:checked[disabled] + span + .checkboxOutline > .checkboxIcon {
+    background-color: rgba(0, 0, 0, 0.26);
+}
+
+.checkboxLabel {
+    position: relative;
+    margin: 0;
+}
+
+.checkboxList > .emby-checkbox-label {
+    display: flex;
+    margin: 0.5em 0;
+}
+
+.checkboxList-verticalwrap {
+    display: flex;
+    flex-wrap: wrap;
+}
+
+.checkboxList-verticalwrap > .emby-checkbox-label {
+    display: inline-flex;
+    margin: 0.3em 0 0.3em 0;
+    width: 12em;
+}
+
+.checkboxList > .sectioncheckbox > .emby-checkbox-label {
+    display: flex;
+    margin: 0.5em 0;
+}
+
+.checkboxList-paperList {
+    padding: 1em !important;
+}
+
+.checkboxListLabel {
+    margin-bottom: 0.25em;
+}
+
+@keyframes repaintChrome {
+    from {
+        margin: 0;
+    }
+
+    to {
+        margin: 0;
+    }
+}
+/* ==== end verbatim 10.11 rules ==== */
+</style>
+<style>
+  /* harness chrome only — stands in for the dashboard's dark theme */
+  html { background: #101010; }
+  body { margin: 0; padding: 24px; font-family: "Noto Sans", "Segoe UI", sans-serif; }
+  .shim-panel { width: 600px; }
+  .shim-caption { color: #9a9a9a; font-size: 12px; margin: 0 0 16px; width: 600px; }
+</style>
+<!-- plugin CSS loads after the dashboard rules, as in the live page -->
+<link rel="stylesheet" href="config.css">
+</head>
+<body>
+<p class="shim-caption">dev-dashboard-shim: Jellyfin 10.11 emby-checkbox rules + config.css, 600px panel.</p>
+<div id="codie-companion" class="shim-panel">
+
+  <section class="codie-card">
+    <fieldset class="codie-list-fieldset">
+      <legend>Libraries</legend>
+      <!-- exact app.js renderLibraryList() shape -->
+      <div class="checkbox-list" id="lib-list">
+        <label class="emby-checkbox checkboxContainer-withDescription"><input type="checkbox" checked><span>Adam Bomb</span></label>
+        <label class="emby-checkbox checkboxContainer-withDescription"><input type="checkbox"><span>Big D</span></label>
+        <label class="emby-checkbox checkboxContainer-withDescription"><input type="checkbox"><span>amenacingcricket</span></label>
+        <label class="emby-checkbox checkboxContainer-withDescription"><input type="checkbox" disabled><span>Macready</span></label>
+        <!-- overflow pin (DON'T-SHIP bounce BUG 1): one unbreakable 250-char
+             name must break INSIDE its row — row width = container width, no
+             horizontal page scroll. Do not remove. -->
+        <label class="emby-checkbox checkboxContainer-withDescription"><input type="checkbox"><span>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</span></label>
+      </div>
+    </fieldset>
+  </section>
+
+  <section class="codie-card">
+    <fieldset class="codie-list-fieldset">
+      <legend>Users</legend>
+      <!-- exact index.html master + app.js renderUserList() shape -->
+      <label class="emby-checkbox">
+        <input type="checkbox" id="users-everyone" checked>
+        <span>Everyone</span>
+      </label>
+      <div class="checkbox-list" id="user-list">
+        <label class="emby-checkbox"><input type="checkbox" checked><span>Adam Bomb</span></label>
+        <label class="emby-checkbox"><input type="checkbox"><span>Big D</span></label>
+        <label class="emby-checkbox"><input type="checkbox"><span>amenacingcricket</span></label>
+        <label class="emby-checkbox"><input type="checkbox" disabled><span>Macready</span></label>
+      </div>
+    </fieldset>
+  </section>
+
+  <section class="codie-card">
+    <!-- standalone checkboxContainer-withDescription row (no list wrapper) -->
+    <label class="emby-checkbox checkboxContainer-withDescription">
+      <input type="checkbox">
+      <span>Adam Bomb</span>
+    </label>
+    <!-- standalone toggles, exact index.html shape -->
+    <label class="emby-checkbox">
+      <input type="checkbox" checked>
+      <span>Stay paired</span>
+    </label>
+    <label class="emby-checkbox">
+      <input type="checkbox" checked>
+      <span>Movies</span>
+    </label>
+    <label class="emby-checkbox">
+      <input type="checkbox">
+      <span>Episodes</span>
+    </label>
+    <label class="emby-checkbox">
+      <input type="checkbox" disabled>
+      <span>Codie comments while you watch</span>
+    </label>
+  </section>
+
+</div>
+</body>
+</html>

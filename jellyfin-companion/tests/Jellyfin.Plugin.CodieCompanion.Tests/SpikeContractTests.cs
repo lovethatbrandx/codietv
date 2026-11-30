@@ -71,9 +71,9 @@ public partial class SpikeContractTests
         var root = doc.RootElement;
 
         Assert.Equal(CodieCompanionPlugin.PluginGuid, Guid.Parse(root.GetProperty("guid").GetString()!));
-        Assert.Equal("Codie Jellyfin Companion", root.GetProperty("name").GetString());
+        Assert.Equal("CodieTV", root.GetProperty("name").GetString());
         Assert.Equal("10.10.0.0", root.GetProperty("targetAbi").GetString());
-        Assert.Equal("0.1.0.0", root.GetProperty("version").GetString());
+        Assert.Equal("0.2.0.0", root.GetProperty("version").GetString());
     }
 
     /// <summary>

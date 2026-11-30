@@ -1,4 +1,4 @@
-# Codie Companion — Jellyfin config page: interaction & visual spec
+# CodieTV — Jellyfin config page: interaction & visual spec
 
 Deliverable for the frontend dev of `Jellyfin.Plugin.CodieCompanion/Configuration/configPage.html`.
 Everything a state can be in is named here. If you find yourself inventing a state, stop and send it back.
@@ -15,6 +15,17 @@ address-save behaviors; §5.1 pins the skew-magnitude rule; §6/§7 pin the gate
 guard, the load-failure save bar, and empty-field clamps; §8 ratifies the previously gap-reported keys
 (config-ui README gap-log entries 22–26, strings unchanged from what shipped). Entry 27 remains an
 explicit gap (see §8, *Remaining gaps*).
+
+Rev. 2026-11-26 (FIX-1011 SHIP docs sync): the owner ratified the **empty-set semantics FLIP** —
+`EnabledLibraries: []`/`EnabledUsers: []` now mean **NONE (react to nothing until explicitly
+picked)**, not ALL (the shared-server "never react to a friend's playback by default" rule). §4.1's
+longstanding prose ("Codie simply comments on nothing") turns out to have been the product truth all
+along; WAVE3-SPEC §2g's "= ALL" sentence is behaviorally superseded (owner-ratified) but its exact
+replacement wording is the owner's pen — draft flagged in the FIX-1011 docs-sync report, the §2g
+contract text is untouched until signed off. §11 gains the Options failure contract (500
+`{ errCode: "options-unavailable" }` → `cfg.load-failed` reuse, degraded-list rendering, `Enabled*`
+preserved on Save — the REVIEW-WAVE3 #11 write-back is now complete), the strict library gate, the
+friend-gate use case, and the playlist acceptance scenario. No §8 strings added (reuse only).
 
 Rev. 2026-11-25 (Wave 3 SHIP docs sync): §11 writes back what WAVE3-SPEC §0b pinned and the shipped
 controller implements — the status-code convention (incl. the MVC auto-400 carve-out, REVIEW-WAVE3
@@ -43,7 +54,7 @@ Codie is doing.
 
 ## 1. Information architecture
 
-Page title: **Codie Companion** (Jellyfin renders the plugin display name in the dashboard chrome; the page
+Page title: **CodieTV** (Jellyfin renders the plugin display name in the dashboard chrome; the page
 itself starts at the first card).
 
 Order, top to bottom:
@@ -248,9 +259,14 @@ speaking is the payoff this UI is allowed to point at, and it's better than anyt
 
 - **Libraries**: checkbox list of library names (Jellyfin `checkboxContainer-withDescription` rhythm),
   scroll box max-height 240px. Empty selection = "Nothing yet — pick at least one library." (inline note;
-  save allowed but the note persists until chosen — Codie simply comments on nothing).
-- **Users**: "Everyone" master checkbox (default on, checked = list greyed but visible) + per-user
-  checkboxes. Note: "Codie only comments for the people you tick."
+  save allowed but the note persists until chosen — Codie simply comments on nothing). **This prose is
+  the ratified product truth (FIX-1011 owner flip): empty = react to NOTHING until picked** — see §11
+  for the strict gate, the friend gate, and why playlists don't break the library filter.
+- **Users**: "Everyone" master checkbox (checked ⇔ every listed user is ticked — derived on render,
+  never asserted from a degraded/empty list; checked = list greyed but visible) + per-user
+  checkboxes. Note: "Codie only comments for the people you tick." — with nobody ticked Codie follows
+  no one (FIX-1011 empty = NONE). The use case: on a shared server, tick **just yourself** and the
+  friend is ignored (§11 friend-gate).
 - **What kind**: Movies / Episodes checkboxes. (ItemTypes is a choice set; render as checkboxes for the two
   v1-relevant values, extensible rows for future types.)
 - **Fine-tune disclosure "Only at certain times"**: day checkboxes (Mon…Sun) + active-hours range
@@ -608,6 +624,21 @@ much dialog before/after* and *Seconds at a time* — suggested key `cfg.seconds
 the markup (config-ui README entry 27); and the Technical details row label **"Pairing errors"** — no key
 and no source anywhere in this spec (entry 26's punter). Both need a spec-owner key before i18n wiring.
 
+### FIX-1011 gap reports (open — spec owner's pen; **no new strings shipped this wave**)
+
+1. **Precise "lists unavailable" string** — the Options-failure notice ships as a **verbatim reuse**
+   of ratified `cfg.load-failed` (§11; the ratified purpose — "a server read failed, the page cannot
+   show real state, refresh is the retry" — matches the failure class). The known precision gap:
+   "Couldn't load the settings" under-describes when the settings loaded but the lists didn't.
+   Follow-up key `cfg.lists-unavailable` (or `cfg.options-unavailable`) with three candidate strings
+   and the render-slot sub-decision: **FIX-1011-DOCS-FIRST Part 1 §1.2/§1.4 — UNTIL RATIFIED**
+   (nothing there is law). Interim slot = the save bar, once per failure event, both failure paths.
+2. **Empty-user-set state note (optional)** — post-flip, a list with nobody ticked means "follow no
+   one" and reactions are silently dead until a user is picked. `cfg.watch-users-note` ("Codie only
+   comments for the people you tick.") arguably covers it; if the owner wants an explicit
+   nobody-ticked note (mirroring `cfg.watch-empty` for libraries), that is a **new key = gap**,
+   owner's pen. Not blocking; behavior is correct either way (§11).
+
 ### Open spec decisions (post-Wave-3 user test — spec owner's call, NOT yet ratified)
 
 **Failed-Unpair copy (REVIEW-USERTEST-W3-R3 observation, gap-class like entries 23/25).** A failed
@@ -735,6 +766,8 @@ sending them back here.
 GET  /CodieCompanion/Status            → Status (below)
 GET  /CodieCompanion/Options           → { libraries: [{ id, name }], users: [{ id, name }],
                                            languages: [{ code, name }], integrationId }
+                                    | 500 { errCode: "options-unavailable" }  (FIX-1011 fail-loud:
+                                           never a 200 with partial/empty lists — see below)
 POST /CodieCompanion/Discover          → { error }   (Wave 3 v1: manual-address-only — the shipped
                                            controller always answers non-2xx { error }; it never
                                            returns a list and NEVER [] — see Discover below)
@@ -754,10 +787,63 @@ shipped controller reads `baseUrl` (its `PairBeginRequest` carries `baseUrl` onl
 
 **`GET /Options` (Wave 3).** Library/user/language lists for the "What it watches" section plus
 this plugin's `integrationId` (generated once at Pair/Confirm; GET never writes config — a read
-must not race a save). **Empty-set semantics (WAVE3-SPEC §2g): `EnabledLibraries: []` = ALL
-libraries** — the UI's "everything" default — and likewise `EnabledUsers: []` = every user and
-`ItemTypes: []` = all item types; empty is a valid selection, not an error. Language codes are
-two-letter ISO (what the reaction prompt and subtitle matching consume).
+must not race a save). Language codes are two-letter ISO (what the reaction prompt and subtitle
+matching consume).
+
+**Empty-set semantics (owner-ratified FIX-1011 flip; WAVE3-SPEC §2g's old "= ALL" sentence is
+behaviorally superseded — its replacement wording is pending the owner's pen, see the FIX-1011
+docs-sync report).** `EnabledLibraries: []` and `EnabledUsers: []` = **NONE** — the plugin reacts
+to **nothing** until the owner explicitly picks (a shared server must never react to a friend's
+playback by default). This is the opposite of the pre-FIX-1011 "empty = ALL" pin; §4.1's prose
+("Codie simply comments on nothing" / "Codie only comments for the people you tick") already
+describes the ratified truth and is normative here. `ItemTypes: []` is unchanged — still all item
+types. Empty is a valid (if quiet) selection, not an error: the §4.1 `cfg.watch-empty` note
+("Nothing yet — pick at least one library.") is now literally accurate.
+
+**Filter semantics ("What it watches" gate), as shipped (FIX-1011):**
+
+- **Friend-gate / per-user filter.** `EnabledUsers` selects **who to follow**. On a shared server,
+  pick just yourself and the friend is ignored; empty = follow no one (even the owner). The gate is
+  byte-ordinal on ids produced by the server on **both** sides (the Options list and the playback
+  capture share one canonical id format), so a listed user and the same user playing can never miss
+  on a format mismatch.
+- **Strict library gate.** Only the **exact picked libraries** react. A null/empty/unresolvable
+  library id is **rejected** when a set is picked (the old "unresolvable allowed" allowance is
+  gone). Same id-format guarantee as the user gate.
+- **Playlists are SAFE (verified — the owner's blessed use case: "share 4 libraries, play via
+  playlists").** Playlist playback resolves to the media's underlying **library**: Jellyfin
+  playlists hold `LinkedChild` references (playlists are references, not parents — items keep their
+  own library parent chain), so the library capture (`GetCollectionFolders`, the containing
+  CollectionFolder ids) resolves to the media's own library and an item from an enabled library
+  reacts no matter that it was reached through a playlist. An item from a
+  **disabled** library stays filtered even mid-playlist. Expected behavior, pinned by
+  `EnabledIdGateTests.PlaylistItem_InAnEnabledLibrary_ReactionAllowed` /
+  `..._InADisabledLibrary_ReactionFiltered`.
+- **Blessed acceptance scenario (owner's use case, live):** on the shared server, enable the 4
+  shared libraries and your own user only → start playback of an item from any of those libraries
+  **via a playlist** → Codie comments; the friend plays anything → Codie stays silent (even from an
+  enabled library); anything played with no user picked → silent ("react to nothing").
+
+**Options failure (FIX-1011 fail-loud — the REVIEW-WAVE3 #11 write-back, as shipped).** Any leaf
+failure (users/libraries/languages) answers **500 `{ errCode: "options-unavailable" }`** (explicit
+JSON, §0b pattern) — **never** a 200 with partial/empty lists (a 200 `users:[]` is
+indistinguishable from genuinely-empty and would misread under the empty=NONE semantics). The page:
+
+- shows the §8 **`cfg.load-failed`** notice ("Couldn't load the settings — refresh the page to try
+  again." — **ratified copy reused verbatim**, no new string) in the save-bar status slot, once per
+  failure event, on **both** the boot fetch and the post-pair `refreshOptions()` paths (the
+  precise "lists unavailable" follow-up string remains an open §8 gap — FIX-1011-DOCS-FIRST Part 1
+  §1.4, UNTIL RATIFIED);
+- renders the degraded lists **empty and read-only** — "Everyone" is unchecked and disabled (never
+  auto-asserted from a degraded/empty list), per-user and per-library boxes are disabled, and the
+  `cfg.watch-empty` hint is **suppressed** (in the degraded state its "you picked nothing" claim
+  would lie — the truth is "couldn't load", carried by `cfg.load-failed`; an empty-looking degraded
+  list renders as "react to nothing" but is **not** a statement about the saved picks);
+- preserves `EnabledLibraries`/`EnabledUsers` **verbatim on Save** (a degraded row can never write,
+  however the event arrived);
+- keeps `integrationId` visible: the UI falls back to `config.IntegrationId` and still renders the
+  Integration-ID row on the degraded path (`renderIntegrationId()`); it is never in the error body
+  (§0b).
 
 **Status-code convention (PINNED — WAVE3-SPEC §0b; the shipped controller implements it; must be
 written back here per §11's own header).** The page maps response **bodies**, not statuses:
@@ -809,7 +895,9 @@ it exists so nobody re-derives the mapping from the UI's silence.
 
 `errCode` values for Pair/Begin & Pair/Confirm map 1:1 to the `pair.err-*` strings:
 `wrong-code` · `code-expired` · `device-busy` · `clock-skew` · `firmware-too-old` · `not-signed-in` ·
-`unreachable` · `other`.
+`unreachable` · `other`. **`options-unavailable`** is the Options endpoint's sole `errCode`
+(FIX-1011) — the page maps it to the §8 `cfg.load-failed` notice regardless of slot; it has no
+`pair.*`/`st.*` vocabulary entry and never carries `errKind` (TestReaction-only) or `integrationId`.
 
 `Discover` outcomes map to §3.1 states: a non-empty list → `search-results`; an empty list →
 `search-empty`; `{ error }`, an HTTP failure, or a timeout (6 s deadline) → `search-failed`. The

@@ -353,12 +353,15 @@ public class WatchCoordinatorTests
     }
 
     [Fact]
-    public void EmptyLibrarySet_WatchesEveryLibrary()
+    public void EmptyLibrarySet_WatchesNothing()
     {
-        using CoordinatorWorld world = FastCadenceWorld(); // EnabledLibraries defaults to [] = ALL (§2g)
+        // Owner-ratified FIX-1011 bounce: empty EnabledLibraries = NONE (was ALL) — react
+        // to nothing until a library is picked. EnabledUsers stays selected so the
+        // rejection is attributable to the library gate alone.
+        using CoordinatorWorld world = FastCadenceWorld(cfg => cfg.EnabledLibraries = Array.Empty<string>());
         world.StartSession("s1", TimeSpan.FromMinutes(10), libraryId: "any-library");
 
-        Assert.Equal(SessionPhase.Watching, world.Coordinator.GetPhase("s1"));
+        Assert.Null(world.Coordinator.GetPhase("s1"));
     }
 
     [Fact]
@@ -384,5 +387,121 @@ public class WatchCoordinatorTests
         Assert.Single(world.Sink.Requests); // no new reaction for a deselected library
         Assert.Equal(frames, world.Frames.ExtractCount);
         Assert.Equal(puts, world.Feed.Puts.Count);
+    }
+
+    [Fact]
+    public async Task DeselectingTheUserMidSession_StopsTheEngineOnTheNextTick()
+    {
+        using CoordinatorWorld world = FastCadenceWorld();
+        world.StartSession("s1", TimeSpan.FromMinutes(10)); // default "user-1" is picked
+
+        await world.Coordinator.RunTickAsync(T0, CancellationToken.None); // schedules + feed
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+        Assert.Single(world.Sink.Requests); // control: the picked user reacts
+        int frames = world.Frames.ExtractCount;
+        int puts = world.Feed.Puts.Count;
+
+        // Dashboard save: a DIFFERENT user stays picked (§2f — next tick, never mid-tick).
+        world.Config.Current.EnabledUsers = new[] { "user-other" };
+        world.Config.RaiseChanged();
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.Single(world.Sink.Requests); // no new reaction for a deselected user
+        Assert.Equal(frames, world.Frames.ExtractCount);
+        Assert.Equal(puts, world.Feed.Puts.Count);
+    }
+
+    [Fact]
+    public async Task EmptyUserSetMidSession_ReactsToNothing()
+    {
+        // FIX-1011 R5 (owner-ratified): empty EnabledUsers = NONE — react to NOTHING
+        // until picked. The live bench shape: the user un-picked mid-watch must stop
+        // submissions within ONE tick (the tick recheck consults the CURRENT snapshot).
+        using CoordinatorWorld world = FastCadenceWorld();
+        world.StartSession("s1", TimeSpan.FromMinutes(10));
+
+        await world.Coordinator.RunTickAsync(T0, CancellationToken.None); // schedules + feed
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+        Assert.Single(world.Sink.Requests); // control: the picked user reacts
+        int frames = world.Frames.ExtractCount;
+        int puts = world.Feed.Puts.Count;
+
+        world.Config.Current.EnabledUsers = Array.Empty<string>(); // R5: un-pick = NONE
+        world.Config.RaiseChanged();
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.Single(world.Sink.Requests); // stopped within one tick
+        Assert.Equal(frames, world.Frames.ExtractCount);
+        Assert.Equal(puts, world.Feed.Puts.Count);
+    }
+
+    [Fact]
+    public async Task ChangingItemTypesMidSession_StopsUntilTheTypeIsRepicked()
+    {
+        using CoordinatorWorld world = FastCadenceWorld();
+        world.StartSession("s1", TimeSpan.FromMinutes(10)); // a Movie → type "Movies"
+
+        await world.Coordinator.RunTickAsync(T0, CancellationToken.None); // schedules + feed
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+        Assert.Single(world.Sink.Requests); // control: the picked item type reacts
+        int frames = world.Frames.ExtractCount;
+        int puts = world.Feed.Puts.Count;
+
+        // The playing item's TYPE is no longer picked — same gap shape as the user gate.
+        world.Config.Current.ItemTypes = new[] { "Episodes" };
+        world.Config.RaiseChanged();
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.Single(world.Sink.Requests); // no new reaction for an unpicked item type
+        Assert.Equal(frames, world.Frames.ExtractCount);
+        Assert.Equal(puts, world.Feed.Puts.Count);
+
+        // Re-pick the type: reactions resume (the cadence state survives the config
+        // flip — ItemTypes is not part of ConfigCadencePolicy's fingerprint).
+        world.Config.Current.ItemTypes = new[] { "Movies", "Episodes" };
+        world.Config.RaiseChanged();
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.Equal(2, world.Sink.Requests.Count); // resumed
+    }
+
+    [Fact]
+    public async Task RepickingTheUserMidSession_ResumesTheEngine()
+    {
+        using CoordinatorWorld world = FastCadenceWorld();
+        world.StartSession("s1", TimeSpan.FromMinutes(10));
+
+        await world.Coordinator.RunTickAsync(T0, CancellationToken.None); // schedules + feed
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+        Assert.Single(world.Sink.Requests); // control: the picked user reacts
+
+        world.Config.Current.EnabledUsers = Array.Empty<string>(); // R5: un-pick = NONE
+        world.Config.RaiseChanged();
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+        Assert.Single(world.Sink.Requests); // stopped
+
+        // Re-pick the SAME user: reactions resume — the symmetric behavior the library
+        // gate already had (DeselectingTheLibraryMidSession…).
+        world.Config.Current.EnabledUsers = new[] { "user-1" };
+        world.Config.RaiseChanged();
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.Equal(2, world.Sink.Requests.Count); // resumed
     }
 }

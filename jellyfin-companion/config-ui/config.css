@@ -305,7 +305,23 @@
 .codie-unit { color: var(--codie-muted); font-size: 13px; }
 .codie-counter { font-size: 13px; color: var(--codie-muted); margin-top: 4px; }
 
-/* ---------- Toggles & checkboxes (emby-checkbox rhythm) ---------- */
+/* ---------- Toggles & checkboxes (emby-checkbox rhythm) ----------
+ * Class collision with Jellyfin 10.11's dashboard CSS: this page reuses the
+ * legacy Emby markup pattern (LABEL.emby-checkbox > input + span), but 10.11
+ * repurposed `.emby-checkbox` to be the *hidden native INPUT* of its own
+ * checkbox markup (emby-checkbox.scss: position: absolute; width/height: 1px;
+ * margin/padding: 0; opacity: 0; appearance: none) and
+ * `.checkboxContainer-withDescription` to flip the row's flex axis to column.
+ * Those rules land on our label rows: 1px-wide invisible rows, text squeezed
+ * to min-content ("Adam" over "Bomb"), input stacked above the text, rows
+ * colliding. Specificity alone beats 10.11's `.emby-checkbox` in any source
+ * order (`#codie-companion .emby-checkbox` is 1,1,0 vs 0,1,0); the
+ * !important on every colliding declaration is deliberate hostile-host
+ * hardening against a dashboard theme that adds its own ID-scoped or
+ * !important rules — not a fix for stylesheet order.
+ * Scoping: the `#codie-companion` root alone is the shield for Jellyfin's
+ * own checkboxes.
+ */
 #codie-companion .emby-checkbox {
   display: flex;
   align-items: center;
@@ -313,16 +329,49 @@
   cursor: pointer;
   padding: 4px 0;
   min-height: 36px;
+  /* 10.11 hidden-input resets — the label is a visible flex row again */
+  position: static !important;
+  opacity: 1 !important;
+  width: auto !important;
+  height: auto !important;
+  margin: 0 !important;
 }
 #codie-companion .emby-checkbox input[type="checkbox"] {
   flex: none;
-  width: 18px; height: 18px;
   accent-color: var(--codie-accent);
+  /* Keep the native box and pin it against generic dashboard
+     input[type=checkbox] rules (theme CSS may target inputs directly).
+     These input pins are theme defense, not part of the verified collision
+     (10.11 hides checkboxes via .emby-checkbox on the label, not the
+     input). No blanket opacity here: #codie-companion input:disabled
+     (below) owns the 0.5 degraded dimming (FIX-1011 R4) and must keep
+     winning on disabled rows. */
+  appearance: auto !important;
+  position: static !important;
+  width: 18px !important;
+  height: 18px !important;
+  margin: 0 !important;
+  padding: 0 !important;
 }
+#codie-companion .emby-checkbox input[type="checkbox"]:not(:disabled) {
+  opacity: 1 !important;
+}
+/* The library rows keep `checkboxContainer-withDescription` (CONFIG-UI-SPEC
+   §712 vocabulary) but carry NO description element — in 10.11 the class
+   flips the flex axis to column (input stacked above the text). Pin the axis
+   to row so these single-line rows center like every other toggle. */
 #codie-companion .emby-checkbox.checkboxContainer-withDescription {
-  align-items: flex-start;
+  flex-direction: row !important;
 }
-#codie-companion .emby-checkbox.checkboxContainer-withDescription input { margin-top: 2px; }
+/* Text clamp, mirroring .codie-row-label (line ~151): as flex items the rows'
+   spans keep min-width: auto = their min-content size, so one unbreakable
+   name (dotted folder-style) grows the row and its fieldset past the card and
+   scrolls the host page horizontally. min-width: 0 + overflow-wrap: anywhere
+   lets long tokens break inside the row — row width stays container width. */
+#codie-companion .emby-checkbox > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .codie-toggle-row { margin-top: 8px; }
 .codie-toggle-row + .codie-toggle-row { margin-top: 12px; }
 #codie-companion input:disabled,
@@ -348,7 +397,6 @@
   max-height: 240px;
   overflow-y: auto;
 }
-
 /* ---------- Segmented control (§9.3) ---------- */
 .codie-segmented {
   display: flex;

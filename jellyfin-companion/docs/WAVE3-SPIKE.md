@@ -7,7 +7,7 @@ regress without breaking the build) or the "did it work" moments below.
 ## The artifact
 
 ```
-C:\Users\reposed.SU\brandx\codie-stuff\jellyfin-companion\dist\CodieCompanion-0.1.0.0.zip
+C:\Users\reposed.SU\brandx\codie-stuff\jellyfin-companion\dist\CodieCompanion-0.2.0.0.zip
 ```
 
 **Produce it with `.\pack.ps1`** (run from `jellyfin-companion\`; full invocation:
@@ -52,7 +52,7 @@ generated `meta.json`, and the GUID agreement are also pinned by build-time test
 
 ## Open the page
 
-Dashboard → **Plugins** → **Codie Jellyfin Companion** (or the plugin's configuration
+Dashboard → **Plugins** → **CodieTV** (or the plugin's configuration
 link). The embedded config page should render — "Your Codie" card first, settings below.
 That rendering is proof #2 (the page is a generated, self-contained embedded resource;
 the build fails if the embed markers drift).

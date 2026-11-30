@@ -109,10 +109,11 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
 
     /// <summary>
     /// "What it watches" predicate (STRUCTURE §5 / CONFIG-UI-SPEC §4.1).
-    /// <b>Empty-set semantics (§2g): empty EnabledLibraries or EnabledUsers = ALL</b> —
-    /// the UI's "everything" default. The schedule (EnabledDays/Hours) is evaluated
-    /// against local wall time; an empty day set means no day is selected (explicit
-    /// "nothing"), while the shipped default lists every day.
+    /// <b>Empty-set semantics (owner-ratified FIX-1011 bounce): empty EnabledLibraries or
+    /// EnabledUsers = NONE</b> — react to nothing until the owner explicitly picks (a
+    /// shared server must never react to a friend's playback by default). The schedule
+    /// (EnabledDays/Hours) is evaluated against local wall time; an empty day set means
+    /// no day is selected (explicit "nothing"), while the shipped default lists every day.
     /// </summary>
     public sealed class WatchFilter
     {
@@ -133,12 +134,34 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
             _hours = hours ?? new ScheduleHours();
         }
 
-        /// <summary>Empty library set matches every library (§2g); an unresolvable library
-        /// id (null) is allowed rather than silently muting playback companionship.</summary>
-        public bool LibraryMatches(string? libraryId) => libraryId is null || _libraries.Count == 0 || _libraries.Contains(libraryId);
+        /// <summary>Empty library set matches NOTHING (owner-ratified FIX-1011: react to
+        /// nothing until a library is picked); when a set IS picked, membership is STRICT
+        /// and ANY-OF: a session passes when ANY of the item's collection-folder ids is
+        /// picked. A null/empty/unresolvable id set is REJECTED (fail-closed) — an item
+        /// outside every picked library never reacts (playlist-reached items are safe:
+        /// GetCollectionFolders resolves through the media's own parent chain — playlists
+        /// never reparent).</summary>
+        public bool LibraryMatches(IReadOnlyCollection<string>? libraryIds)
+        {
+            if (libraryIds is null)
+            {
+                return false;
+            }
 
-        /// <summary>Empty user set matches every user (§5 default: all).</summary>
-        public bool UserMatches(string? userId) => _users.Count == 0 || (userId is not null && _users.Contains(userId));
+            foreach (string libraryId in libraryIds)
+            {
+                if (_libraries.Contains(libraryId))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Empty user set matches NO ONE (owner-ratified FIX-1011: on a shared
+        /// server, never react to a friend's playback by default).</summary>
+        public bool UserMatches(string? userId) => userId is not null && _users.Contains(userId);
 
         public bool ItemTypeMatches(string? itemType)
             => _itemTypes.Count == 0 || (itemType is not null && _itemTypes.Contains(itemType));
