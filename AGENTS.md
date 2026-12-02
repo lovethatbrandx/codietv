@@ -24,7 +24,13 @@ Distributed as a "spellbook" on CodieHub.
 
 - **Never invent user-facing copy.** CONFIG-UI-SPEC §8 strings are the product owner's pen;
   missing copy = gap report, not new strings. Same for the failed-unpair copy candidates
-  (§8 "Open spec decisions", UNTIL RATIFIED).
+  (§8 "Open spec decisions", UNTIL RATIFIED). **Terminology + pronouns (owner rules, 2026-12-01):
+  the DEVICE is the CODE27; "Codie" is the word for the PERSONA living inside it. In all copy:
+  CODE27 = hardware concerns (pairing, firmware, address, on-screen code, the shelf); Codie =
+  persona concerns (comments, opinions, memory, going quiet). Refer to BOTH as it/its or by
+  name — NEVER "she/her" or "he/him". The CODE27 has **internal memory** and writes **diary
+  entries** — "memory cards" is API-internal vocabulary ONLY, never in user-facing copy
+  (product copy uses "written to Codie's memory" / "diary entries").**
 - Plugin **id/GUID never changes** (installs update in place). Display name can change.
 - `STRUCTURE.md` and `docs/WAVE3-SPEC.md` are contracts — requirement wording changes need
   the owner. `docs/REVIEW-*.md` are historical records — never rewrite them.
@@ -108,10 +114,14 @@ them.
 - **Remote:** `github.com/lovethatbrandx/codietube` (private). The gh fine-grained PAT
   cannot see it (selected-repos list predates the repo) — git works via Git Credential
   Manager; add the repo to the PAT's access list to use `gh` CLI on it.
-- **Pending owner decisions:** ~~install + live acceptance~~ **ALL THREE BEHAVIORAL CHECKS PASSED
-  2026-11-29** (reacts on live playback ✓; friend streams silent ✓ — amenacingcricket/Big D ignored
-  on their devices; un-pick mid-watch → silence within a tick ✓); remaining: Q1–Q3 hardware checks
-  (multipart chat-turn signing, `image_text` shape, subtitle coverage — whenever convenient); WAVE3-SPEC §2g
+- **Pending owner decisions:** **Q4 conversation-continuity test** (owner, 2026-12-01): talk to
+  the Codie mid-watch right after a comment — does it continue the conversation (context feed TTL
+  is 20 s refreshed on ticks; recall tools hold the thread)? Log the result; **dialog-quiet
+  window (`SkipWhenDialogRecent`, 15 s) — owner reports it doesn't work in practice (reaction
+  delay ≈ 30 s sampling; Codie speaks over dialogue that started after its window). Claim removed
+  from the release posts. Owner DECIDED 2026-12-01: **leave the code as-is for now** — revisit
+  after watching a few things with it on (then fix the timing or remove); Q1–Q3 hardware checks (multipart
+  chat-turn signing, `image_text` shape, subtitle coverage — whenever convenient); WAVE3-SPEC §2g
   empty=NONE wording sign-off (behavior ratified, exact words pending) + §2g multi-library **any-of**
   wording ratification (implemented + tested, wording silent on multi-library items); same-session
   cross-content recall leak (recall tools quote the previous item ~2 min after a queue advance — fix
@@ -120,7 +130,10 @@ them.
   copy gap-report (interim `cfg.load-failed` reused); ~~CodieTube poll close → rename~~ **SHIPPED
   2026-11-29 evening: CodieTV 0.2.0.0 released** (display strings + version + timestamps renamed;
   GUID unchanged, in-place upgrade; stale 0.1.0.0 artifact deleted); MINORs (in-repo regression tests for the executor race — currently pinned only by
-  Big Head's temp harness; `_everReady`/`deadPeer` tech-row nuance); errata ratification across
+  Big Head's temp harness; `_everReady`/`deadPeer` tech-row nuance); mystery of the TWO folders
+  created in the Jellyfin plugins dir (owner, 2026-11-29 night — prime suspect: install folder +
+  SubtitleWindowProvider's subtitle-extraction cache dir (CacheDirOverride default resolution in
+  Registrator — trace where cacheDirectory resolves); alt: old-install leftover); errata ratification across
   R1/R2/W3; two old config-ui MINORs (pack-gate timing flakes, in-flight-Save keystroke edge);
   deferred 10.11 retarget + `targetAbi`-loader question (later wave).
 - **Owner roadmap (captured 2026-11-29, not scheduled):** (1) **Plex support** and (2) **Kodi
@@ -137,7 +150,11 @@ them.
   `RemoteEndPoint` — comment only for LAN playback (remote streams silent; "phone on WiFi" falls out
   of the same rule); CIDR config + `WatchFilter` predicate at start gate + tick recheck, fail-closed;
   spike-check the reverse-proxy X-Forwarded-For classification first (channelz domain vs direct LAN);
-  needs one §8 copy gap-report. Small wave.
+  needs one §8 copy gap-report. Small wave. (7)
+  **Persona override / custom system prompt** (owner, 2026-12-01): a config spot for a
+  system-prompt that overrides the default persona (e.g. a "movie critic" Codie) — prompt seam in
+  `Codie.Companion.Reactions` PromptBuilder, multi-line config field, §8 copy gap-report; pairs
+  with the cold-open brief's personality work.
 - **Temp test suites** live in `%TEMP%\opencode\` (uitest = jsdom, bighead = Playwright,
   bighead\harness = executor-race harness) — they die with sessions and are NOT in the repo.
 - Playwright runs: kill stale python servers on port 8741 first (stale ones cause FATAL).

@@ -9,7 +9,7 @@ waves separate — different concerns, separate review/test tails.
 - **When it fires:** a *new thing* = **one greeting**. A movie, or the **first episode of a show** in a
   sitting. If the owner binges a season, greet once at the top — NOT every episode.
 - **What it says:** the Codie's **own in-character opinion on the title** (excited / skeptical /
-  curious, whatever fits her existing personality). Not a neutral "here we go." Example tone:
+  curious, whatever fits its existing personality). Not a neutral "here we go." Example tone:
   "Oh, Toy Story 5? They really milked this one, huh."
 
 ## Behavior
