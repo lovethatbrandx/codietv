@@ -29,7 +29,9 @@ public class FrameExtractorTests : IDisposable
     [Fact]
     public async Task Args_UseInputSeek_BeforeInput_AndSingleFrame()
     {
-        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000);
+        // 1280×720 = exactly at the device cap: rung 0 must accept it (see the dimension-cap
+        // tests below for what happens one pixel wider).
+        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000, width: 1280, height: 720);
         var extractor = Extractor(new FixedLocator("/usr/bin/ffmpeg"), runner);
 
         var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.FromSeconds(123.456), FrameOptions.Default, CancellationToken.None);
@@ -43,8 +45,8 @@ public class FrameExtractorTests : IDisposable
         Assert.True(frames >= 0);
         Assert.Equal("1", args[frames + 1]);
         Assert.Equal(FakeProcessRunner.OutputPath(runner.Requests.Single()), args[^1]);
-        Assert.Equal(1920, grab.Width);
-        Assert.Equal(1080, grab.Height);
+        Assert.Equal(1280, grab.Width);
+        Assert.Equal(720, grab.Height);
         Assert.Equal(TimeSpan.FromSeconds(123.456), grab.Position);
         Assert.DoesNotContain("-vf", args);
     }
@@ -52,7 +54,7 @@ public class FrameExtractorTests : IDisposable
     [Fact]
     public async Task Args_FirstRung_UsesConfigQualityMappedToQScale()
     {
-        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000);
+        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000, width: 1280, height: 720);
         var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
 
         await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
@@ -67,7 +69,7 @@ public class FrameExtractorTests : IDisposable
     {
         var runner = new FakeProcessRunner()
             .RespondWithJpegFile(2 * 1024 * 1024, width: 1920, height: 1080)
-            .RespondWithJpegFile(900_000, width: 1494, height: 841);
+            .RespondWithJpegFile(900_000, width: 1280, height: 720); // rung 1: width target 1494 clamped to the 1280 cap → fits both axes
         var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
 
         var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
@@ -76,8 +78,124 @@ public class FrameExtractorTests : IDisposable
         int q1 = runner.Requests[1].Arguments.ToList().IndexOf("-q:v");
         Assert.Equal("12", runner.Requests[1].Arguments[q1 + 1]); // 65 → qscale 12
         Assert.Contains("-vf", runner.Requests[1].Arguments);
-        Assert.Contains("scale=1494:-2", runner.Requests[1].Arguments); // 1920 → toward 640, rung 1
+        Assert.Contains("scale=1280:-2", runner.Requests[1].Arguments); // 1920 → cap-clamped on rung 1 (converges one pass earlier)
         Assert.Equal(900_000, grab.Jpeg.LongLength);
+        Assert.True(Math.Max(grab.Width, grab.Height) <= FrameOptions.DeviceImageMaxSide);
+    }
+
+    [Fact]
+    public async Task DimensionCap_WithinByteCap_AdvancesLadder_ScaledFrameWithin1280()
+    {
+        // A 1920 px frame well under the 1 MiB cap: bytes alone say "fit", but the device
+        // rejects it (INVALID_INPUT: at most 1280 pixels on the longer side) — rung 0 must
+        // NOT return it. The ladder scales until the OUTPUT satisfies both conditions.
+        var runner = new FakeProcessRunner()
+            .RespondWithJpegFile(400_000, width: 1920, height: 1080)
+            .RespondWithJpegFile(360_000, width: 1280, height: 720); // rung 1 scale=1280 (1494 clamped by the device cap) → fits
+        var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
+
+        var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
+
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.Contains("scale=1280:-2", runner.Requests[1].Arguments);
+        Assert.True(Math.Max(grab.Width, grab.Height) <= FrameOptions.DeviceImageMaxSide);
+        Assert.Equal(1280, grab.Width);
+        Assert.Equal(720, grab.Height);
+    }
+
+    [Fact]
+    public async Task FrameWithinByteAndDimensionCaps_ReturnsFromRung0_Unchanged()
+    {
+        // Exactly at the cap: 1280 px on the longer side is valid — behavior identical to
+        // the pre-cap code path (one attempt, no -vf, dimensions untouched).
+        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000, width: 1280, height: 720);
+        var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
+
+        var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
+
+        Assert.Single(runner.Requests);
+        Assert.DoesNotContain("-vf", runner.Requests[0].Arguments);
+        Assert.Equal(1280, grab.Width);
+        Assert.Equal(720, grab.Height);
+    }
+
+    [Theory]
+    [InlineData(1280, 1)] // exactly at the cap: rung 0 accepts — the fit check is <=, not <
+    [InlineData(1281, 2)] // one pixel wider: rung 0 rejects and the ladder advances
+    public async Task DimensionCap_FitBoundary_OnePixelWider_AdvancesLadder(int width, int expectedRequests)
+    {
+        var runner = new FakeProcessRunner()
+            .RespondWithJpegFile(400_000, width: width, height: 720)
+            .RespondWithJpegFile(400_000, width: 1280, height: 720); // rung 1 lands inside both caps
+        var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
+
+        var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
+
+        Assert.Equal(expectedRequests, runner.Requests.Count);
+        Assert.Equal(1280, grab.Width);
+        Assert.Equal(720, grab.Height);
+    }
+
+    [Fact]
+    public async Task ExtremePortrait_NarrowerThanMaxWidth_ScalesLongerSideOntoDeviceCap()
+    {
+        // 500×1920: already at/below FrameMaxWidth (640) so interpolation would return the
+        // native width unchanged and the ladder would spin. The cap wins over the floor:
+        // scale so the longer side lands on 1280 → width 500·1280/1920 = 333.
+        var runner = new FakeProcessRunner()
+            .RespondWithJpegFile(400_000, width: 500, height: 1920)
+            .RespondWithJpegFile(300_000, width: 333, height: 1278);
+        var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
+
+        var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
+
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.Contains("scale=333:-2", runner.Requests[1].Arguments);
+        Assert.Equal(333, grab.Width);
+        Assert.True(Math.Max(grab.Width, grab.Height) <= FrameOptions.DeviceImageMaxSide);
+    }
+
+    [Fact]
+    public async Task UltraTallPortrait_WiderThanMaxWidth_ConvergesOntoDeviceCap_NotOversized()
+    {
+        // 1080×2400: WIDER than FrameMaxWidth (640), so the interpolation branch runs — and
+        // every interpolated width ≥ 640 implies height ≥ 1422 without the implied-height
+        // clamp, which used to fail every rung into Oversized (permanently blind on the
+        // file). The unified clamp lands rung 1 on width floor(1280·1080/2400) = 576 →
+        // 576×1280 satisfies both cap axes.
+        var runner = new FakeProcessRunner()
+            .RespondWithJpegFile(400_000, width: 1080, height: 2400)
+            .RespondWithJpegFile(350_000, width: 576, height: 1280);
+        var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
+
+        var grab = await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
+
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.Contains("scale=576:-2", runner.Requests[1].Arguments);
+        Assert.True(Math.Max(grab.Width, grab.Height) <= FrameOptions.DeviceImageMaxSide);
+        Assert.Equal(576, grab.Width);
+        Assert.Equal(1280, grab.Height);
+    }
+
+    [Fact]
+    public async Task DimensionNeverFits_FullLadder_ThrowsOversized_FailClosed()
+    {
+        // Bytes always fit, the output is always 1920 wide (the fake ignores -vf): the
+        // ladder exhausts into the existing Oversized failure — an over-cap frame is never
+        // returned (frame-only reacting, fail closed).
+        var runner = new FakeProcessRunner()
+            .RespondWithJpegFile(400_000)
+            .RespondWithJpegFile(400_000)
+            .RespondWithJpegFile(400_000)
+            .RespondWithJpegFile(400_000);
+        var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
+
+        var error = await Assert.ThrowsAsync<CaptureException>(() =>
+            extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None));
+
+        Assert.Equal(CaptureErrorKind.Oversized, error.Kind);
+        Assert.Equal(4, runner.Requests.Count);
+        Assert.Contains("1280px", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -184,7 +302,7 @@ public class FrameExtractorTests : IDisposable
     [Fact]
     public async Task NegativePosition_ClampsToZero()
     {
-        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000);
+        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000, width: 1280, height: 720);
         var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
 
         await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.FromSeconds(-5), FrameOptions.Default, CancellationToken.None);
@@ -198,8 +316,8 @@ public class FrameExtractorTests : IDisposable
     public async Task ConcurrentGrabs_AreSerialized()
     {
         var runner = new FakeProcessRunner()
-            .RespondDelayed(400_000, TimeSpan.FromMilliseconds(60))
-            .RespondDelayed(400_000, TimeSpan.FromMilliseconds(60));
+            .RespondDelayed(400_000, TimeSpan.FromMilliseconds(60), width: 1280, height: 720)
+            .RespondDelayed(400_000, TimeSpan.FromMilliseconds(60), width: 1280, height: 720);
         var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
 
         await Task.WhenAll(
@@ -213,7 +331,7 @@ public class FrameExtractorTests : IDisposable
     [Fact]
     public async Task TempOutput_IsCleanedUp_OnSuccessAndFailure()
     {
-        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000);
+        var runner = new FakeProcessRunner().RespondWithJpegFile(400_000, width: 1280, height: 720);
         var extractor = Extractor(new FixedLocator("ffmpeg"), runner);
 
         await extractor.ExtractAsync(Source(_mediaPath), TimeSpan.Zero, FrameOptions.Default, CancellationToken.None);
@@ -239,14 +357,17 @@ public class FrameExtractorTests : IDisposable
     }
 
     [Theory]
-    [InlineData(1920, 640, 1, 1494)]
-    [InlineData(1920, 640, 3, 640)]
-    [InlineData(640, 640, 2, 640)]
-    [InlineData(500, 640, 1, 500)]
-    [InlineData(0, 640, 1, 640)]
-    public void ComputeScaleWidth_NeverUpscales_LandsOnMaxWidth(int native, int max, int rung, int expected)
+    [InlineData(1920, 1080, 640, 1, 1280)] // rung-1 width 1494 clamped by the cap: fits one pass earlier
+    [InlineData(1920, 1080, 640, 3, 640)]
+    [InlineData(640, 360, 640, 2, 640)]
+    [InlineData(500, 281, 640, 1, 500)]
+    [InlineData(0, 0, 640, 1, 640)]
+    [InlineData(500, 1920, 640, 1, 333)] // extreme portrait: longer side lands on the 1280 cap (below FrameMaxWidth allowed)
+    [InlineData(1080, 2400, 640, 1, 576)] // ultra-tall portrait WIDER than FrameMaxWidth: implied-height clamp (the asymmetry fix)
+    [InlineData(1500, 900, 2000, 1, 1280)] // FrameMaxWidth above the cap: the hard device cap wins over the floor
+    public void ComputeScaleWidth_NeverUpscales_LandsOnMaxWidth_ObeysDeviceCap(int native, int nativeH, int max, int rung, int expected)
     {
-        Assert.Equal(expected, FfmpegFrameExtractor.ComputeScaleWidth(native, max, rung));
+        Assert.Equal(expected, FfmpegFrameExtractor.ComputeScaleWidth(native, nativeH, max, rung));
     }
 
     [Fact]

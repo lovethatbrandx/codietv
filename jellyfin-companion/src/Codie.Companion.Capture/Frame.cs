@@ -22,11 +22,21 @@ public sealed record FrameGrab
 /// <summary>
 /// Per-grab settings. <see cref="JpegQuality"/> and <see cref="FrameMaxWidth"/> are the
 /// quality ladder's starting point (STRUCTURE.md §5): quality 80 → 65 → 50 → 35, downscaling
-/// toward <see cref="FrameMaxWidth"/> between attempts, until the frame fits
-/// <see cref="MaxBytes"/> (the device's 1 MiB cap; the 413 guard itself is client-side).
+/// toward <see cref="FrameMaxWidth"/> between attempts, until the frame fits BOTH
+/// <see cref="MaxBytes"/> (the device's 1 MiB cap; the 413 guard itself is client-side) and
+/// <see cref="DeviceImageMaxSide"/> (the device's longer-side cap).
 /// </summary>
 public sealed record FrameOptions
 {
+    /// <summary>
+    /// Hard device contract limit on the JPEG's longer side: the CODE27 context-feed PUT
+    /// rejects anything larger with
+    /// <c>[INVALID_INPUT] The image must be at most 1280 pixels on its longer side.</c>
+    /// A frame that fits <see cref="MaxBytes"/> but not this cap is never a valid upload —
+    /// both conditions must hold for a returned frame.
+    /// </summary>
+    public const int DeviceImageMaxSide = 1280;
+
     /// <summary>JPEG quality on the 0–100 scale; the ladder steps down by 15 per attempt.</summary>
     public int JpegQuality { get; init; } = 80;
 

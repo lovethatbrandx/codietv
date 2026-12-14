@@ -1,3 +1,4 @@
+using Codie.Companion.Capture;
 using Jellyfin.Plugin.CodieCompanion.Api;
 using Jellyfin.Plugin.CodieCompanion.Config;
 using Xunit;
@@ -142,5 +143,22 @@ public class OptionsAndFilterTests
         Assert.Equal("u1", root.GetProperty("users")[0].GetProperty("id").GetString());
         Assert.Equal("eng", root.GetProperty("languages")[0].GetProperty("code").GetString());
         Assert.Equal("codie-jf-00112233", root.GetProperty("integrationId").GetString());
+    }
+
+    // --- The config UI's frame-width input allows up to 1920, but the ladder must never
+    // --- target above the device's hard image cap (OptionSnapshot upper clamp).
+
+    [Theory]
+    [InlineData(1920, FrameOptions.DeviceImageMaxSide)] // config-ui max → clamped to the device cap
+    [InlineData(1300, FrameOptions.DeviceImageMaxSide)] // just above the cap → clamped
+    [InlineData(1280, FrameOptions.DeviceImageMaxSide)] // exactly at the cap → passes through
+    [InlineData(640, 640)] // shipped default passes through
+    [InlineData(0, 1)] // lower bound still 1
+    [InlineData(-42, 1)]
+    public void FrameMaxWidth_IsClampedToTheDeviceCap_AtTheConfigBoundary(int configured, int expected)
+    {
+        var snapshot = OptionSnapshot.From(new PluginConfiguration { FrameMaxWidth = configured }, "en");
+
+        Assert.Equal(expected, snapshot.Frame.FrameMaxWidth);
     }
 }

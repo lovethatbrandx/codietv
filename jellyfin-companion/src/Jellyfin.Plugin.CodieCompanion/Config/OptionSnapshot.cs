@@ -75,7 +75,13 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
                 Frame = new FrameOptions
                 {
                     JpegQuality = Math.Clamp(config.JpegQuality, 1, 100),
-                    FrameMaxWidth = Math.Max(1, config.FrameMaxWidth),
+
+                    // The config UI allows up to 1920, but the device's hard cap is
+                    // DeviceImageMaxSide (1280): a FrameMaxWidth above the cap makes every
+                    // ladder rung interpolate toward a target over 1280, so wide sources
+                    // would Oversized on every tick — Codie permanently blind even though
+                    // scale=1280 would fit. The cap wins over the config floor.
+                    FrameMaxWidth = Math.Min(Math.Max(1, config.FrameMaxWidth), FrameOptions.DeviceImageMaxSide),
                     TimeoutSeconds = Math.Max(1, config.FrameTimeoutSeconds),
                 },
                 WatchLog = new WatchLogOptions

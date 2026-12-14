@@ -1,7 +1,9 @@
 using System.Net;
+using Codie.Code27.Http;
 using Jellyfin.Plugin.CodieCompanion.Device;
 using Jellyfin.Plugin.CodieCompanion.Playback;
 using Codie.Companion.Reactions;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -22,7 +24,10 @@ public class MemoryCardServiceTests
 
     private static SessionStateEvent StoppedEvent() => StartedEvent() with { Activity = SessionActivity.Stopped };
 
-    private static (FakeConfigSource Config, CannedDeviceHandler Http, SessionStateSignal Signal, DeviceClientFactory Factory, MemoryCardService Service) Build(bool enabled)
+    private static (FakeConfigSource Config, CannedDeviceHandler Http, SessionStateSignal Signal, DeviceClientFactory Factory, MemoryCardService Service) Build(
+        bool enabled,
+        Action<CannedDeviceHandler>? respondPut = null,
+        ILogger<MemoryCardService>? log = null)
     {
         var config = new FakeConfigSource
         {
@@ -36,11 +41,19 @@ public class MemoryCardServiceTests
         };
         var http = new CannedDeviceHandler()
             .Respond("GET", "/data/user/slot", "{\"success\":true,\"data\":{\"slot_number\":1}}")
-            .Respond("GET", "/data/user/character/list", "{\"success\":true,\"data\":[{\"slot_number\":1,\"cloud_id\":\"char-1\"}]}")
-            .Respond("PUT", "/memory/cards/", "{\"success\":true,\"data\":{}}");
+            .Respond("GET", "/data/user/character/list", "{\"success\":true,\"data\":[{\"slot_number\":1,\"cloud_id\":\"char-1\"}]}");
+        if (respondPut is null)
+        {
+            http.Respond("PUT", "/memory/cards/", "{\"success\":true,\"data\":{}}");
+        }
+        else
+        {
+            respondPut(http);
+        }
+
         var signal = new SessionStateSignal();
         var factory = new DeviceClientFactory(config, http);
-        var service = new MemoryCardService(config, factory, signal);
+        var service = new MemoryCardService(config, factory, signal, log);
         return (config, http, signal, factory, service);
     }
 
@@ -197,6 +210,160 @@ public class MemoryCardServiceTests
             }
 
             Assert.Equal(1, http.Count("DELETE", "/cards/codie-jf-watch")); // NotFound swallowed, cleanup idempotent
+        }
+    }
+
+    // --- Firmware 1.6.0 has NO memory-card create route (live-probed): the write can never
+    // --- succeed — degrade to ONE warning per process, keep attempting the PUT, keep the
+    // --- catch-all for every other failure exactly as it was.
+
+    /// <summary>Settle window: the write runs on the background pool, so a follow-up log line needs time to land before it is counted.</summary>
+    private const int SettleDelayMs = 150;
+
+    private static async Task StartTwiceAndWaitForTwoPutsAsync(SessionStateSignal signal, CannedDeviceHandler http)
+    {
+        signal.Publish(StartedEvent());
+        await CoordinatorWorld.EventuallyAsync(() => http.Count("PUT", "/memory/cards/codie-jf-watch") >= 1);
+        signal.Publish(StartedEvent());
+        await CoordinatorWorld.EventuallyAsync(() => http.Count("PUT", "/memory/cards/codie-jf-watch") >= 2);
+        await Task.Delay(SettleDelayMs); // settle: a would-be follow-up warning must have landed before the assertions count them
+    }
+
+    [Fact]
+    public async Task Write_NotFound_LogsExactlyOneWarning_NoException_AndStillAttemptsEachStart()
+    {
+        var log = new RecordingLogger();
+        (FakeConfigSource _, CannedDeviceHandler http, SessionStateSignal signal, DeviceClientFactory factory, MemoryCardService service) =
+            Build(
+                enabled: true,
+                respondPut: h => h.Respond(
+                    "PUT",
+                    "/memory/cards/",
+                    "{\"message\":\"memory card not found\"}",
+                    HttpStatusCode.NotFound),
+                log: log);
+
+        using (factory)
+        {
+            using (service)
+            {
+                await StartTwiceAndWaitForTwoPutsAsync(signal, http);
+            }
+        }
+
+        Assert.Equal(2, http.Count("PUT", "/memory/cards/codie-jf-watch")); // the PUT is still attempted every start
+        var warnings = log.Warnings;
+        Assert.Single(warnings); // exactly one warning across both write attempts — once per process lifetime
+        Assert.Null(warnings[0].Exception); // no exception object, no stack trace
+        Assert.Contains("no memory-card create route", warnings[0].Message, StringComparison.Ordinal);
+        Assert.Contains("reported to CODE27", warnings[0].Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(log.Entries, e => e.Exception is not null); // the device's own diagnosis text only — never an exception dump
+    }
+
+    [Fact]
+    public async Task Write_NotFound_OtherMessage_LogsWithExceptionEveryAttempt_NeverBurnsFirmwareWarning()
+    {
+        // Code27ErrorClassifier maps ANY 404 to NotFound — a wrong-characterId rejection
+        // (slot-mismatch cloud-id fallback) must NOT earn the one-shot firmware diagnosis
+        // and must not be silenced for the process lifetime: it goes through the catch-all
+        // WITH the exception on every attempt.
+        var log = new RecordingLogger();
+        (FakeConfigSource _, CannedDeviceHandler http, SessionStateSignal signal, DeviceClientFactory factory, MemoryCardService service) =
+            Build(
+                enabled: true,
+                respondPut: h => h.Respond(
+                    "PUT",
+                    "/memory/cards/",
+                    "{\"message\":\"character not found\"}",
+                    HttpStatusCode.NotFound),
+                log: log);
+
+        using (factory)
+        {
+            using (service)
+            {
+                await StartTwiceAndWaitForTwoPutsAsync(signal, http);
+            }
+        }
+
+        Assert.Equal(2, http.Count("PUT", "/memory/cards/codie-jf-watch"));
+        var warnings = log.Warnings;
+        Assert.Equal(2, warnings.Count); // logged EVERY attempt — the one-shot flag is never consumed
+        Assert.All(warnings, w =>
+        {
+            Assert.Contains("memory card write failed", w.Message, StringComparison.Ordinal);
+            var api = Assert.IsType<Code27ApiException>(w.Exception);
+            Assert.Equal(Code27ErrorKind.NotFound, api.Kind); // same kind as the firmware gap — only the MESSAGE narrows the one-shot
+        });
+
+        Assert.DoesNotContain(
+            log.Entries,
+            e => e.Message.Contains("no memory-card create route", StringComparison.Ordinal)); // no false firmware diagnosis
+    }
+
+    [Fact]
+    public async Task Write_NonNotFound_Failure_StillLogsWithException_EveryTime()
+    {
+        var log = new RecordingLogger();
+        (FakeConfigSource _, CannedDeviceHandler http, SessionStateSignal signal, DeviceClientFactory factory, MemoryCardService service) =
+            Build(
+                enabled: true,
+                respondPut: h => h.Respond(
+                    "PUT",
+                    "/memory/cards/",
+                    "{\"message\":\"bad request\"}",
+                    HttpStatusCode.BadRequest),
+                log: log);
+
+        using (factory)
+        {
+            using (service)
+            {
+                await StartTwiceAndWaitForTwoPutsAsync(signal, http);
+            }
+        }
+
+        var warnings = log.Warnings;
+        Assert.Equal(2, warnings.Count); // the one-shot flag covers NotFound ONLY — other failures keep logging every time
+        Assert.All(warnings, w => Assert.Contains("memory card write failed", w.Message, StringComparison.Ordinal));
+        Assert.All(warnings, w => Assert.NotNull(w.Exception)); // catch-all keeps the exception (and its stack trace)
+    }
+
+    private sealed class RecordingLogger : ILogger<MemoryCardService>
+    {
+        private readonly object _sync = new();
+        private readonly List<(LogLevel Level, Exception? Exception, string Message)> _entries = new();
+
+        // Snapshot under lock: the write path adds from Task.Run while the test thread reads.
+        public IReadOnlyList<(LogLevel Level, Exception? Exception, string Message)> Entries
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _entries.ToList();
+                }
+            }
+        }
+
+        public IReadOnlyList<(LogLevel Level, Exception? Exception, string Message)> Warnings =>
+            Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_sync)
+            {
+                _entries.Add((logLevel, exception, formatter(state, exception)));
+            }
         }
     }
 }

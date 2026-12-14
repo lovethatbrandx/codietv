@@ -34,6 +34,9 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         private string? _characterCacheKey;
         private string? _characterId;
 
+        /// <summary>One-shot 0/1 gate for the create-route warning — set through Interlocked because session starts can fire concurrently on the pool.</summary>
+        private int _createRouteMissingLogged;
+
         public MemoryCardService(
             IConfigSource config,
             DeviceClientFactory clients,
@@ -66,15 +69,18 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             });
         }
 
+        private static string BuildCardContent(SessionStateEvent e)
+            => e.Item.SeriesTitle is not null && e.Item.Season is not null && e.Item.Episode is not null
+                ? $"Right now we're watching {e.Item.SeriesTitle} S{e.Item.Season:00}E{e.Item.Episode:00} — {e.Item.Title} together."
+                : e.Item.Year is int year
+                    ? $"Right now we're watching {e.Item.Title} ({year}) together."
+                    : $"Right now we're watching {e.Item.Title} together.";
+
         private async Task WriteAsync(SessionStateEvent e, CancellationToken cancellationToken)
         {
             try
             {
-                string content = e.Item.SeriesTitle is not null && e.Item.Season is not null && e.Item.Episode is not null
-                    ? $"Right now we're watching {e.Item.SeriesTitle} S{e.Item.Season:00}E{e.Item.Episode:00} — {e.Item.Title} together."
-                    : e.Item.Year is int year
-                        ? $"Right now we're watching {e.Item.Title} ({year}) together."
-                        : $"Right now we're watching {e.Item.Title} together.";
+                string content = BuildCardContent(e);
 
                 PluginConfiguration cfg = _config.Current;
                 DeviceClientSet set = _clients.Get();
@@ -95,6 +101,36 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (Code27ApiException ex) when (
+                ex.Kind == Code27ErrorKind.NotFound
+                && ex.Message.Contains("memory card not found", StringComparison.OrdinalIgnoreCase))
+            {
+                // Proven on live firmware 1.6.0: the device has NO memory-card CREATE route —
+                // PUT on a missing record answers 404 "memory card not found" and POST
+                // /data/user/memory/cards is "404 page not found" (the OpenAPI contract
+                // declares no POST). The watch card can never be written on this firmware;
+                // this was reported to CODE27.
+                //
+                // The message check is REQUIRED: Code27ErrorClassifier maps ANY HTTP 404 to
+                // NotFound, so kind alone would let a different 404 (e.g. a wrong-characterId
+                // rejection from the slot-mismatch cloud-id fallback) burn the one-shot
+                // firmware diagnosis and silence a real misconfiguration for the process
+                // lifetime. Only the device's own create-gap text earns the one warning; any
+                // other NotFound falls through to the catch-all below and is logged with the
+                // exception on EVERY attempt.
+                //
+                // The PUT is still attempted on every session start, so a future firmware
+                // that adds creation just starts working.
+                if (Interlocked.Exchange(ref _createRouteMissingLogged, 1) == 0)
+                {
+                    _log.LogWarning(
+                        "memory card write skipped: this CODE27 firmware has no memory-card create route "
+                        + "(PUT /data/user/memory/cards/<id> answers 404 'memory card not found' on a missing record, "
+                        + "POST /data/user/memory/cards does not exist), so the codie-jf-watch card cannot be written "
+                        + "— reported to CODE27. The write is still attempted at every session start in case a "
+                        + "future firmware adds the route.");
+                }
             }
             catch (Exception ex)
             {

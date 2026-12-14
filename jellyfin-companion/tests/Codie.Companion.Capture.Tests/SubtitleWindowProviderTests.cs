@@ -236,6 +236,27 @@ public class SubtitleWindowProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task EmbeddedExtraction_DeclaresSrtMuxer_Explicitly()
+    {
+        // The temp path is "<cache>.srt.tmp<guid>" — without "-f srt" ffmpeg cannot infer
+        // the muxer from the extension and exits 234 ("Unable to choose an output format"),
+        // which broke embedded extraction on every tick (frame-only fallback all session).
+        string media = _temp.File("muxer.mkv");
+        File.WriteAllBytes(media, Array.Empty<byte>());
+        _runner.RespondWithTextFile(SampleSrt);
+        var source = Source(media, TimeSpan.FromMinutes(100), Embedded("subrip", 0));
+        var provider = Provider();
+
+        SubtitleWindow first = await provider.GetWindowAsync(source, TimeSpan.FromSeconds(25), Window30x5, CancellationToken.None);
+
+        Assert.Equal(SubtitleWindowStatus.Ok, first.Status);
+        IReadOnlyList<string> args = _runner.Requests.Single().Arguments;
+        Assert.Equal("-f", args[^3]); // "-f", "srt" sit immediately before the temp output path
+        Assert.Equal("srt", args[^2]);
+        Assert.Contains(".srt.tmp", args[^1], StringComparison.Ordinal); // temp filename itself unchanged (commit reads by path)
+    }
+
+    [Fact]
     public async Task ExtractionFailure_ReportsExtractionFailed_LeavesNoTempFiles()
     {
         string media = _temp.File("movie.mkv");

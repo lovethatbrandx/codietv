@@ -9,7 +9,7 @@
     <AnalysisLevel>latest</AnalysisLevel>
     <Company>brandx</Company>
     <Product>CodieTV</Product>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 </Project>

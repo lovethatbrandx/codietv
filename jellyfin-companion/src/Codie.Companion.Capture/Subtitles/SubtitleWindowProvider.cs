@@ -323,6 +323,12 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
                         "-i", source.Path,
                         "-map", $"0:s:{ordinal}",
                         "-c:s", "srt",
+                        // The temp path is "<cache>.srt.tmp<guid>" — the .tmp suffix hides
+                        // the .srt extension, so ffmpeg cannot infer the output muxer and
+                        // exits 234 ("Unable to choose an output format for …"). Declare
+                        // the muxer explicitly; the cache commit reads/moves by path, so
+                        // the temp filename itself stays as-is.
+                        "-f", "srt",
                         tempPath,
                     },
                     Timeout = TimeSpan.FromSeconds(ExtractionTimeoutSeconds),
