@@ -1,6 +1,6 @@
 # CodieTV — Requirements & Project Structure
 
-See also: `codie-reads/STRUCTURE.md` (separate product).
+See also: `../CodieReads/STRUCTURE.md` (separate product — own folder since 2026-12-27, was `codie-reads/`).
 
 Status: v1 definition. No implementation code in this document.
 Implementation status (2026-11-25): Waves 1–2 (Codie.Code27 + BringUp, Capture + Reactions), the config-ui, and Wave 3 (the Jellyfin plugin glue) are **complete, reviewed, and shipped as a tested unit** — all review cycles closed (Wave 1/2 fixes applied and verified, REVIEW-LAURIE dispositions complete, Wave 3 review fixes applied and verified, slop + cleanup cycles complete); the BIGHEAD user-test bounce loops closed with **SHIP on round 2** for config-ui (`jellyfin-companion/docs/REVIEW-USERTEST-R2.md`) and **SHIP on round 3** for Wave 3 (`jellyfin-companion/docs/REVIEW-USERTEST-W3-R3.md`). Solution **522/522 tests green** (Reactions 114 · Code27 148 · Capture 111 · BringUp 23 · Plugin 126), build 0W/0E; artifact packed via `jellyfin-companion/pack.ps1`. Nothing is verified on hardware; the device probe has not run (Q1/Q2/Q3 open — the remaining verification). Platform facts below are verified against Jellyfin `release-10.10.z` source — see `jellyfin-companion/docs/PLATFORM-NOTES.md`.
