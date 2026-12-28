@@ -23,11 +23,28 @@ public sealed record CadenceOptions
     public static CadenceOptions Default { get; } = new();
 }
 
-public readonly record struct CadenceVerdict(bool Allowed, ReactionSkipReason Reason)
+/// <summary>
+/// D1 verdict diagnostics: the numbers behind a skip, carried as DATA (this project stays
+/// logger-free — the operator log line is Core's, WatchCoordinator). Exactly one facet is
+/// populated per verdict: the seek facet on a <see cref="SeekReset"/>, the quiet facet on a
+/// DialogQuiet; every other field stays at its zero value.
+/// </summary>
+public sealed record CadenceDiagnostic(
+    bool SeekReset,
+    double SeekDriftSeconds,
+    double SeekDeltaPositionSeconds,
+    double SeekElapsedSeconds,
+    int QuietLineCount,
+    double? QuietNearestOffsetSeconds);
+
+public readonly record struct CadenceVerdict(bool Allowed, ReactionSkipReason Reason, CadenceDiagnostic? Diagnostic = null)
 {
     public static CadenceVerdict Allow() => new(true, ReactionSkipReason.None);
 
     public static CadenceVerdict Skip(ReactionSkipReason reason) => new(false, reason);
+
+    public static CadenceVerdict Skip(ReactionSkipReason reason, CadenceDiagnostic diagnostic)
+        => new(false, reason, diagnostic ?? throw new ArgumentNullException(nameof(diagnostic)));
 }
 
 /// <summary>
@@ -52,6 +69,18 @@ public interface ICadencePolicy
     /// Records that a turn was attempted at <paramref name="now"/>: success schedules the
     /// next jittered interval; failure schedules one full cooldown (no jitter reduction).
     /// Scene state (watch-log moments, angle history) is the engine's to advance — not here.
+    /// Returns the resulting next-due (Seam 2: the outcome seam makes the cooldown visible
+    /// in the operator log — failure = exactly <paramref name="now"/> + Interval, no jitter).
     /// </summary>
-    void RecordAttempt(DateTimeOffset now, bool success);
+    DateTimeOffset RecordAttempt(DateTimeOffset now, bool success);
+
+    /// <summary>
+    /// Resume seam (bounce round 1): restarts the cadence at a pause→resume edge —
+    /// <c>Schedule(now)</c> plus a position re-anchor to <c>(position, now)</c> — so a
+    /// pause past the next-due time cannot fire an OVERDUE attempt at resume. Production
+    /// never reaches the in-policy resume branch (ticks return while suspended; the
+    /// engine short-circuits Paused), and D2's Δpos==0 skip means nothing else resets
+    /// cadence at resume.
+    /// </summary>
+    void OnResume(DateTimeOffset now, TimeSpan position);
 }

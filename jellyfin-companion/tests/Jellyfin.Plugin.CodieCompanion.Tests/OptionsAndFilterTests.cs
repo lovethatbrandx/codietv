@@ -161,4 +161,32 @@ public class OptionsAndFilterTests
 
         Assert.Equal(expected, snapshot.Frame.FrameMaxWidth);
     }
+
+    // --- Wave A (FIX-CADENCE-SPEC Seam 2): ConfigCadencePolicy must FORWARD the inner
+    // --- RecordAttempt next-due, not swallow it (the coordinator's attempt log reads it).
+
+    [Fact]
+    public void ConfigCadencePolicy_RecordAttemptFailure_ForwardsExactNextDue_NoJitter()
+    {
+        var settings = new CodieSettings { AmbientIntervalSeconds = 90, AmbientJitterSeconds = 30 };
+        var cadence = new ConfigCadencePolicy(() => settings);
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+        // Failure = exactly now + Interval (no jitter draw) — a swallowed return would
+        // default(DateTimeOffset) and fail this assert.
+        Assert.Equal(now + TimeSpan.FromSeconds(90), cadence.RecordAttempt(now, success: false));
+    }
+
+    [Fact]
+    public void ConfigCadencePolicy_RecordAttemptSuccess_ForwardsJitteredNextDue_WithinBounds()
+    {
+        var settings = new CodieSettings { AmbientIntervalSeconds = 90, AmbientJitterSeconds = 30 };
+        var cadence = new ConfigCadencePolicy(() => settings);
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+        DateTimeOffset nextDue = cadence.RecordAttempt(now, success: true);
+
+        // Jittered success lands inside [interval − jitter, interval + jitter].
+        Assert.InRange(nextDue, now + TimeSpan.FromSeconds(60), now + TimeSpan.FromSeconds(120));
+    }
 }

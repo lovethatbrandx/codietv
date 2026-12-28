@@ -12,9 +12,9 @@ public class ReactionEngineTests
     {
         public TestClock Clock { get; } = new(T0);
 
-        public FixedRandom Random { get; } = new(0);
+        public IRandomSource Random { get; }
 
-        public CadencePolicy Cadence { get; }
+        public ICadencePolicy Cadence { get; }
 
         public FakeDeviceGate Gate { get; } = new();
 
@@ -24,9 +24,10 @@ public class ReactionEngineTests
 
         public ReactionEngine Engine { get; }
 
-        public Fixture(CadenceOptions? cadence = null, ReactionEngineOptions? engine = null, FilterOptions? filter = null, PromptOptions? prompt = null)
+        public Fixture(CadenceOptions? cadence = null, ReactionEngineOptions? engine = null, FilterOptions? filter = null, PromptOptions? prompt = null, ICadencePolicy? policy = null, IRandomSource? random = null)
         {
-            Cadence = new CadencePolicy(cadence ?? CadenceOptions.Default, Random);
+            Random = random ?? new FixedRandom(0);
+            Cadence = policy ?? new CadencePolicy(cadence ?? CadenceOptions.Default, Random);
             Log = new WatchLog();
             Engine = new ReactionEngine(
                 Cadence,
@@ -642,6 +643,124 @@ public class ReactionEngineTests
         Assert.Contains("7) line-2", request.PromptText); // builder quoted all 7 (pre-fix: 5)
         Assert.DoesNotContain("line-1", request.PromptText); // engine cap still applies
         Assert.DoesNotContain("line-0", request.PromptText);
+    }
+
+    // --- Wave A (FIX-CADENCE-SPEC D1/Seam 2): diagnostic copy + outcome next-due ---
+
+    [Fact]
+    public async Task NotDueAfterSeek_CarriesSeekDiagnosticThroughEngine()
+    {
+        // D1: the seek event must survive the engine onto the decision — a seek tick IS
+        // NotDue by construction (the reset re-pushes nextDue), and WatchCoordinator logs
+        // from the diagnostic, not the reason.
+        var fixture = new Fixture();
+        fixture.MakeDue(); // anchors at (0, T0), clock now T0+91
+
+        ReactionDecision decision = await fixture.Engine.DecideAsync(
+            Ambient(TestData.Window((61, 70, "dialog")), positionSeconds: 600), CancellationToken.None);
+
+        Assert.Equal(ReactionSkipReason.NotDue, decision.SkipReason);
+        Assert.NotNull(decision.Diagnostic);
+        Assert.True(decision.Diagnostic!.SeekReset);
+        Assert.Equal(600d, decision.Diagnostic.SeekDeltaPositionSeconds, 3);
+        Assert.Equal(91d, decision.Diagnostic.SeekElapsedSeconds, 3);
+        Assert.Equal(509d, decision.Diagnostic.SeekDriftSeconds, 3); // 600 − 91
+    }
+
+    [Fact]
+    public async Task BuiltRequest_CarriesCadenceDiagnostic_WhenVerdictHasOne()
+    {
+        // The copy-through seam: an Allowed verdict that carries a diagnostic lands on the
+        // BUILT decision (the shipped CadencePolicy never produces one — Allow() is null —
+        // so this pins the engine's plumbing with a stub verdict).
+        var diagnostic = new CadenceDiagnostic(
+            SeekReset: true, SeekDriftSeconds: 7, SeekDeltaPositionSeconds: 12,
+            SeekElapsedSeconds: 5, QuietLineCount: 0, QuietNearestOffsetSeconds: null);
+        var fixture = new Fixture(policy: new StubCadencePolicy(
+            new CadenceVerdict(true, ReactionSkipReason.None, diagnostic)));
+
+        ReactionDecision decision = await fixture.Engine.DecideAsync(
+            Ambient(TestData.Window((61, 70, "dialog"))), CancellationToken.None);
+
+        Assert.True(decision.IsReaction);
+        Assert.Same(diagnostic, decision.Diagnostic);
+    }
+
+    [Fact]
+    public async Task EngineOriginSkips_CarryNoDiagnostic()
+    {
+        // Paused returns BEFORE cadence evaluates; BlockedContent runs after an Allowed
+        // (null-diagnostic) verdict — both must stay null so the logger never invents
+        // numbers for a non-cadence skip.
+        var fixture = new Fixture();
+
+        ReactionDecision paused = await fixture.Engine.DecideAsync(new ReactionInput
+        {
+            Signal = TestData.Signal(PlaybackState.Paused),
+            Trigger = TriggerKind.AmbientTick,
+        }, CancellationToken.None);
+        Assert.Equal(ReactionSkipReason.Paused, paused.SkipReason);
+        Assert.Null(paused.Diagnostic);
+
+        var filtered = new Fixture(filter: new FilterOptions { BlockedWords = new[] { "forbidden" } });
+        filtered.MakeDue();
+        ReactionDecision blocked = await filtered.Engine.DecideAsync(
+            Ambient(TestData.Window((61, 70, "a forbidden word"))), CancellationToken.None);
+        Assert.Equal(ReactionSkipReason.BlockedContent, blocked.SkipReason);
+        Assert.Null(blocked.Diagnostic);
+    }
+
+    [Fact]
+    public async Task RecordOutcome_ReturnsNextDue_JitteredOnSuccess_ExactIntervalOnFailure()
+    {
+        // Seam 2: the returned next-due feeds the operator attempt log. With draw −30 a
+        // SUCCESS lands at now+60 (jittered) while a FAILURE lands at exactly now+90
+        // (one full Interval, no jitter reduction) — the values are distinguishable.
+        var fixture = new Fixture(random: new FixedRandom(-30));
+        fixture.Log.TryBeginSession(TestData.Session(), T0);
+        fixture.MakeDue(); // clock at T0+91
+
+        ReactionDecision first = await fixture.Engine.DecideAsync(
+            Ambient(TestData.Window((61, 70, "dialog")), positionSeconds: 91), CancellationToken.None);
+        DateTimeOffset successNextDue = fixture.Engine.RecordOutcome(first.Request!, new ReactionOutcome
+        {
+            RequestId = first.Request!.RequestId,
+            State = ReactionTurnState.Completed,
+            AssistantText = "spoken",
+        });
+        Assert.Equal(fixture.Clock.UtcNow + TimeSpan.FromSeconds(60), successNextDue);
+
+        // Next due is T0+151: advance there, build again, fail the turn. The window sits
+        // fully BEHIND the 15 s quiet window (end 135 < position−15) so DialogQuiet can't
+        // mask the assertion.
+        fixture.Clock.AdvanceSeconds(60);
+        ReactionDecision second = await fixture.Engine.DecideAsync(
+            Ambient(TestData.Window((125, 135, "dialog")), positionSeconds: 151), CancellationToken.None);
+        Assert.True(second.IsReaction);
+        DateTimeOffset failureNextDue = fixture.Engine.RecordOutcome(second.Request!, new ReactionOutcome
+        {
+            RequestId = second.Request!.RequestId,
+            State = ReactionTurnState.Busy,
+            ErrorCode = "DEVICE_BUSY",
+        });
+        Assert.Equal(fixture.Clock.UtcNow + TimeSpan.FromSeconds(90), failureNextDue);
+    }
+
+    /// <summary>Cadence stub: hands the engine a fixed verdict (diagnostic plumbing pin).</summary>
+    private sealed class StubCadencePolicy : ICadencePolicy
+    {
+        private readonly CadenceVerdict _verdict;
+
+        public StubCadencePolicy(CadenceVerdict verdict) => _verdict = verdict;
+
+        public CadenceVerdict Evaluate(PlaybackSignal signal, DialogWindow? window, DateTimeOffset now) => _verdict;
+
+        public DateTimeOffset RecordAttempt(DateTimeOffset now, bool success) => now + TimeSpan.FromSeconds(90);
+
+        public void OnResume(DateTimeOffset now, TimeSpan position)
+        {
+            // Fixed-verdict stub: there is no cadence state to restart.
+        }
     }
 
     /// <summary>Reactions carry Genre (oldest) → Mood → Moment (newest) so the last-two ban is observable.</summary>

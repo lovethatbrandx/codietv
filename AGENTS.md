@@ -42,8 +42,10 @@ Distributed as a "spellbook" on CodieHub.
 - `cd jellyfin-companion; .\pack.ps1` — THE release gate: build → test → stage →
   GUID-verify → pack → reopen+set-compare. **A red run leaves NO zip** (fail-closed).
 - `dotnet test` for speed. `dotnet format --verify-no-changes` must exit 0.
-- Test baseline: **608/608**. Known flaky tests (re-run before concluding red):
-  `FrameExtractorTests.cs:413`, `ToolIntegrationHostTests.cs:64`.
+- Test baseline: **683/683** (Wave A; was 608/608 pre-wave). Known flaky tests (re-run before
+  concluding red): `FrameExtractorTests.cs:413`, `ToolIntegrationHostTests.cs:64`; observed once,
+  never reproduced, passed re-run + pack — owner note for @gilfoyle:
+  `ControllerContractTests.TestReaction_WhenAccepted_Is200Ok` (2026-12-28).
 - Windows/PowerShell environment; git's LF→CRLF warnings are normal (autocrlf).
 
 ## Device facts (learned from live hardware — do not re-derive)
@@ -75,6 +77,31 @@ work backward; each stage runs once per wave. The user loads builds — no QA ch
 them.
 
 ## Current state (update this section when it drifts)
+
+- **Wave A built + Big Head SHIP 2026-12-28 — pending owner load/live verification:**
+  FIX-CADENCE-SPEC wave (reaction-cadence reliability + subtitle extraction), 1 bounce round.
+  Shipped: D1 transition-only cadence diagnostics (seek-reset with numbers; five blocked reasons
+  on transitions only; attempt outcome + next-due; turn-drop at Information; gate/firmware both
+  edges), D2 observed-position seek fix, the resume seam (`ICadencePolicy`/`IReactionEngine`/
+  `ConfigCadencePolicy.OnResume`, coordinator `_resumePending` — consumed on the first Watching
+  tick with a fresh position, deliberately NO log line), D3 subtitle backoff (30 s → 120 s →
+  give-up; first-loud/one-give-up; `ResetBackoff` at playback start), D4 fresh post-await
+  position, gate↔ambient cross-edge fixes. **Gates green: 683/683, format exit 0, pack.ps1 green
+  → `dist\CodieCompanion-0.2.2.0.zip` (2026-12-28; version bumped 0.2.1.0 → 0.2.2.0 by owner
+  decision 2026-12-28 so the wave's zip is distinguishable from the pre-wave box build).**
+  One existing assertion edited under the
+  ratified exception (cap-coherence `NotDue` → `None`). Accepted residuals (Big Head + rulings):
+  sub-tick pause never arms the resume, pause inside an extraction stall (at most one early
+  comment), D4 window stays tick-start-anchored, ambient-off at resume defers the resume until
+  reactions re-enable. Docs synced at this stage: `docs/FIX-CADENCE-SPEC.md` (shipped status),
+  `docs/PLATFORM-NOTES.md` §16 (operator-facing behavior).
+- **RESOLVED 2026-12-28 — version bumped to 0.2.2.0 (owner decision):** `build.yaml` +
+  csproj Assembly/FileVersion + the meta.json contract pin all moved to 0.2.2.0; Wave A re-packs
+  as `CodieCompanion-0.2.2.0.zip`. (History: build.yaml sat at 0.2.1.0 since the muxer-fix
+  commit `be75040`, which exists on the owner's box as a box-local build — two distinct
+  0.2.1.0 zips would be ambiguous for the CodieHub manifest. Version drift note: this section's
+  "released" line still says 0.2.0.0 — no confirmed CodieHub-published release past 0.2.0.0;
+  0.2.1.0/0.2.2.0 have only existed as box-local builds so far.)
 
 - **Released 2026-11-29 evening — CodieTV 0.2.0.0** (`dist\CodieCompanion-0.2.0.0.zip`): the rename
   wave (owner: "CodieTV everywhere" — plugin display name, page titles, meta.json, CodieHub manifest;

@@ -505,4 +505,44 @@ public class WatchCoordinatorTests
 
         Assert.Equal(2, world.Sink.Requests.Count); // resumed
     }
+
+    // --- Wave A (FIX-CADENCE-SPEC D4): the signal reads the FRESH track position ---
+
+    [Fact]
+    public async Task StalePosition_ProgressDuringSubtitleFetch_ReactsAtTheFreshPosition()
+    {
+        // D4: OnPlaybackProgress lands while the tick's subtitle fetch is in flight (a
+        // real extraction stalls up to 60 s). The reaction must build against the track's
+        // FRESH position — the tick-start snapshot is a minute stale by submit time.
+        using CoordinatorWorld world = FastCadenceWorld();
+        world.StartSession("s1", TimeSpan.FromSeconds(600));
+
+        await world.Coordinator.RunTickAsync(T0, CancellationToken.None); // schedules cadence, not due
+        Assert.Empty(world.Sink.Requests);
+
+        // Armed AFTER tick 1 so it fires only on the due tick's subtitle query — the hook
+        // runs mid-fetch, between the tick-start position read and the signal build.
+        world.Subtitles.OnQuery = (_, _) =>
+            world.Coordinator.OnPlaybackProgress("s1", TimeSpan.FromSeconds(602), isPaused: false);
+
+        world.Clock.Advance(TimeSpan.FromSeconds(2));
+        await world.Coordinator.RunTickAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.Single(world.Sink.Requests);
+        Assert.Equal(TimeSpan.FromSeconds(602), world.Sink.Requests[0].Position); // fresh — not the 600 tick-start value
+    }
+
+    [Fact]
+    public void PlaybackStart_ResetsTheSubtitleBackoff_EveryStartIncludingSameSessionRestarts()
+    {
+        // D3(b): the call sits BEFORE the firstBegin guard — a same-session restart (item
+        // change) clears negative extraction state too, not just a fresh session.
+        using CoordinatorWorld world = FastCadenceWorld();
+
+        world.StartSession("s1", TimeSpan.FromMinutes(10));
+        Assert.Equal(1, world.Subtitles.ResetBackoffCount);
+
+        world.StartSession("s1", TimeSpan.FromMinutes(10)); // same session id, new item
+        Assert.Equal(2, world.Subtitles.ResetBackoffCount);
+    }
 }

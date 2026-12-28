@@ -64,23 +64,29 @@ public enum ReactionSkipReason
 /// <summary>Engine outcome: a built request, or the documented reason it was skipped.</summary>
 public sealed record ReactionDecision
 {
-    private ReactionDecision(ReactionRequest? request, ReactionSkipReason skipReason)
+    private ReactionDecision(ReactionRequest? request, ReactionSkipReason skipReason, CadenceDiagnostic? diagnostic)
     {
         Request = request;
         SkipReason = skipReason;
+        Diagnostic = diagnostic;
     }
 
     public ReactionRequest? Request { get; }
 
     public ReactionSkipReason SkipReason { get; }
 
+    /// <summary>D1: the cadence verdict's diagnostic, copied through so a seek event
+    /// survives later filter/gate/frame skips and reaches the logger (WatchCoordinator —
+    /// this project stays logger-free). Null on engine-origin skips and pre-cadence returns.</summary>
+    public CadenceDiagnostic? Diagnostic { get; }
+
     public bool IsReaction => Request is not null;
 
-    public static ReactionDecision Built(ReactionRequest request)
-        => new(request ?? throw new ArgumentNullException(nameof(request)), ReactionSkipReason.None);
+    public static ReactionDecision Built(ReactionRequest request, CadenceDiagnostic? diagnostic = null)
+        => new(request ?? throw new ArgumentNullException(nameof(request)), ReactionSkipReason.None, diagnostic);
 
-    public static ReactionDecision Skipped(ReactionSkipReason reason)
+    public static ReactionDecision Skipped(ReactionSkipReason reason, CadenceDiagnostic? diagnostic = null)
         => reason == ReactionSkipReason.None
             ? throw new ArgumentOutOfRangeException(nameof(reason), "a skip must carry a reason")
-            : new(null, reason);
+            : new(null, reason, diagnostic);
 }

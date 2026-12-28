@@ -59,30 +59,35 @@ public sealed class ReactionEngine : IReactionEngine
             _watchLog.RecordDialog(new DialogWindow(filtered.Lines), signal.Position, now);
         }
 
+        // D1: the cadence verdict's diagnostic rides onto EVERY post-Evaluate decision so a
+        // seek event survives later filter/gate/frame skips. Pre-cadence returns (Paused/
+        // Stopped above) carry null; non-ambient triggers never evaluate cadence → null.
+        CadenceDiagnostic? cadenceDiagnostic = null;
         if (input.Trigger == TriggerKind.AmbientTick)
         {
             CadenceVerdict verdict = _cadence.Evaluate(signal, input.Window, now);
+            cadenceDiagnostic = verdict.Diagnostic;
             if (!verdict.Allowed)
             {
-                return ReactionDecision.Skipped(verdict.Reason);
+                return ReactionDecision.Skipped(verdict.Reason, cadenceDiagnostic);
             }
         }
 
         if (!filtered.Allowed)
         {
-            return ReactionDecision.Skipped(filtered.Reason);
+            return ReactionDecision.Skipped(filtered.Reason, cadenceDiagnostic);
         }
 
         // Device pre-check before the expensive grab: a skipped reaction costs nothing (§3.3).
         DeviceGateVerdict gateVerdict = await _deviceGate.EvaluateAsync(cancellationToken).ConfigureAwait(false);
         if (gateVerdict == DeviceGateVerdict.Busy)
         {
-            return ReactionDecision.Skipped(ReactionSkipReason.DeviceBusy);
+            return ReactionDecision.Skipped(ReactionSkipReason.DeviceBusy, cadenceDiagnostic);
         }
 
         if (gateVerdict == DeviceGateVerdict.Unavailable)
         {
-            return ReactionDecision.Skipped(ReactionSkipReason.DeviceUnavailable);
+            return ReactionDecision.Skipped(ReactionSkipReason.DeviceUnavailable, cadenceDiagnostic);
         }
 
         ReactionFrame frame;
@@ -97,7 +102,7 @@ public sealed class ReactionEngine : IReactionEngine
         catch (Exception)
         {
             // One-shot grab (Q11): typed capture failures become a skip, never a retry.
-            return ReactionDecision.Skipped(ReactionSkipReason.FrameUnavailable);
+            return ReactionDecision.Skipped(ReactionSkipReason.FrameUnavailable, cadenceDiagnostic);
         }
 
         // Reaction-only feed: seek/trick-play moments cannot displace the quotes or angle
@@ -151,10 +156,10 @@ public sealed class ReactionEngine : IReactionEngine
             Trigger = input.Trigger,
         };
 
-        return ReactionDecision.Built(request);
+        return ReactionDecision.Built(request, cadenceDiagnostic);
     }
 
-    public void RecordOutcome(ReactionRequest request, ReactionOutcome outcome)
+    public DateTimeOffset RecordOutcome(ReactionRequest request, ReactionOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(outcome);
@@ -167,11 +172,12 @@ public sealed class ReactionEngine : IReactionEngine
             // cooldown gate moves on failure — the remark/scene records do not).
             _watchLog.RecordMoment(now, request.Position, outcome.AssistantText, request.Angle,
                 request.SubtitleWindow?.Lines ?? Array.Empty<DialogLine>());
-            _cadence.RecordAttempt(now, success: true);
+            return _cadence.RecordAttempt(now, success: true);
         }
-        else
-        {
-            _cadence.RecordAttempt(now, success: false);
-        }
+
+        return _cadence.RecordAttempt(now, success: false);
     }
+
+    public void OnResume(DateTimeOffset now, TimeSpan position)
+        => _cadence.OnResume(now, position);
 }

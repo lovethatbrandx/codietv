@@ -15,7 +15,13 @@ namespace Jellyfin.Plugin.CodieCompanion.Tests;
 /// </summary>
 public class ToolIntegrationHostTests
 {
-    private static readonly TimeSpan TestGrace = TimeSpan.FromMilliseconds(150);
+    // 2 s (was 150 ms — gate-blocker fix): the grace timer arms INSIDE OnPlaybackStop,
+    // but the test measures from AFTER the call returns — under parallel load the stop
+    // (observers, session end, registry) can take >100 ms, pushing the grace/3 assert
+    // past the 150 ms expiry. 2 s keeps Grace/3 (667 ms) far below the expiry (fails
+    // only if the stop itself takes >1.3 s) and stays well under every 4000 ms
+    // EventuallyAsync that waits for the grace to expire.
+    private static readonly TimeSpan TestGrace = TimeSpan.FromSeconds(2);
 
     private static (CoordinatorWorld World, ToolIntegrationHost Host) Build(Action<CodieSettings>? configure = null)
     {

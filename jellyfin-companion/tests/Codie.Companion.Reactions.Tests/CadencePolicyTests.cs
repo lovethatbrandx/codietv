@@ -61,6 +61,41 @@ public class CadencePolicyTests
     }
 
     [Fact]
+    public void OnResume_RestartsTheIntervalAndReanchors_NoOverdueOrPhantomSeek()
+    {
+        // Bounce round 1 (BUG 1): production never drives the in-policy resume branch —
+        // the tick loop returns while the phase is not Watching, and the engine
+        // short-circuits Paused before cadence — so after D2's Δpos==0 skip NOTHING
+        // reset cadence at resume: a pause past nextDue fired an OVERDUE attempt (the
+        // first post-resume Evaluate came back Allowed). OnResume is the seam; the F15
+        // direct-drive branch keeps its own (unmodified) tests.
+        var policy = Policy();
+        CadenceVerdict first = policy.Evaluate(TestData.Signal(positionSeconds: 600), null, T0);
+        Assert.Equal(ReactionSkipReason.NotDue, first.Reason); // schedules nextDue = T0+90
+
+        // The pause: the policy sees NOTHING while suspended (ticks return early) and the
+        // clock runs past nextDue — resume lands with the cadence already overdue.
+        DateTimeOffset resumedAt = T0 + TimeSpan.FromSeconds(100); // nextDue T0+90 is in the past
+        policy.OnResume(resumedAt, TimeSpan.FromSeconds(600));
+
+        // The resume tick, position frozen: NotDue on the FRESH interval (pre-fix this
+        // verdict was Allowed — the bug), and no diagnostic facet (no phantom seek line).
+        CadenceVerdict atResume = policy.Evaluate(TestData.Signal(positionSeconds: 600), null, resumedAt + TimeSpan.FromSeconds(1));
+        Assert.Equal(ReactionSkipReason.NotDue, atResume.Reason);
+        Assert.Null(atResume.Diagnostic);
+
+        // Normal-pace playback after resume: Δpos == elapsed → the re-anchored drift is
+        // ≈0 → no phantom reset (a reset would reschedule AND carry SeekReset).
+        CadenceVerdict pace = policy.Evaluate(TestData.Signal(positionSeconds: 610), null, resumedAt + TimeSpan.FromSeconds(11));
+        Assert.Equal(ReactionSkipReason.NotDue, pace.Reason);
+        Assert.Null(pace.Diagnostic);
+
+        // The fresh interval is real: due 90 s after the RESUME, not after the stale nextDue.
+        CadenceVerdict due = policy.Evaluate(TestData.Signal(positionSeconds: 610), null, resumedAt + TimeSpan.FromSeconds(91));
+        Assert.True(due.Allowed);
+    }
+
+    [Fact]
     public void PerHourCap_BlocksThenRollsOff()
     {
         var options = CadenceOptions.Default with { MaxReactionsPerHour = 2 };
@@ -269,10 +304,14 @@ public class CadencePolicyTests
         // Cap math coherent after the storm: 3 000 attempts inside the hour ≥ 40.
         Assert.Equal(ReactionSkipReason.HourCapReached, policy.Evaluate(signal, null, T0).Reason);
 
-        // Roll-off coherent too: past the hour the cap clears and the scheduler still runs
-        // (FixedRandom under the lock → exact 90 s interval → NotDue, not a corrupted state).
+        // Cap roll-off coherent too: the final eval at T0+2h is DUE — the last RecordAttempt
+        // landed ≈T0 with a 90 s interval, so nextDue (T0+90 s) is long past, and the
+        // hour-cap window has rolled off (every attempt sits outside the T0+2h window).
+        // The old assertion (NotDue) only passed because of the false-seek bug D2 removes
+        // (static position + 7200 s elapsed → |drift| ≥ 5 → phantom reset) — precisely
+        // the behavior this wave kills (spec-author-ratified exception, 2026-12-27).
         Assert.Equal(
-            ReactionSkipReason.NotDue,
+            ReactionSkipReason.None,
             policy.Evaluate(signal, null, T0 + TimeSpan.FromHours(2)).Reason);
     }
 
@@ -310,6 +349,154 @@ public class CadencePolicyTests
 
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Empty(errors);
+    }
+
+    // --- Wave A (FIX-CADENCE-SPEC D2): anchor to observed position CHANGES only ---
+
+    [Fact]
+    public void SlowReportingClient_ReportsEvery10Seconds_NeverResetsCadence()
+    {
+        // D2 PROOF-OF-CAUSE: a ~10-second-report client under a 1 s tick loop. Between
+        // reports the position is static; at each report it jumps +10 s in one lump.
+        // Pre-fix code measured that lump against the PREVIOUS TICK (lastAt), so every
+        // report read drift ≈ +9 ≥ 5 → phantom seek → _nextDue re-pushed past due on
+        // EVERY report → cadence never fires (the owner's bug). Post-fix the check runs
+        // only on observed position changes measured against the last CHANGE (Δpos 10 vs
+        // elapsed 10 → drift 0) → the schedule survives to its due time.
+        var policy = Policy(); // FixedRandom(0) → exact 90 s interval
+        policy.Evaluate(TestData.Signal(positionSeconds: 0), null, T0);
+        policy.RecordAttempt(T0, success: true); // due at T0 + 90 s
+
+        for (int t = 1; t <= 89; t++)
+        {
+            double reported = Math.Floor(t / 10.0) * 10; // reports land at t = 10, 20, …
+            CadenceVerdict tick = policy.Evaluate(
+                TestData.Signal(positionSeconds: reported), null, T0 + TimeSpan.FromSeconds(t));
+            Assert.Equal(ReactionSkipReason.NotDue, tick.Reason); // counting to the interval
+        }
+
+        // THE assertion: still due at exactly the interval — fails against pre-fix code
+        // (the t = 90 report phantom-resets → NotDue).
+        CadenceVerdict due = policy.Evaluate(
+            TestData.Signal(positionSeconds: 90), null, T0 + TimeSpan.FromSeconds(90));
+        Assert.True(due.Allowed);
+        Assert.Null(due.Diagnostic); // no seek happened — nothing to report
+    }
+
+    [Fact]
+    public void SamePositionReported_Every10Seconds_NeverResetsCadence()
+    {
+        // A client that reports the SAME position every 10 s (Δpos 0 at every report).
+        // Pre-fix: each slow eval read drift = 0 − 10 = −10 → phantom reset per report;
+        // post-fix: Δpos == 0 skips the check and leaves the anchor untouched.
+        var policy = Policy();
+        policy.Evaluate(TestData.Signal(positionSeconds: 42), null, T0);
+        policy.RecordAttempt(T0, success: true);
+
+        for (int t = 10; t <= 80; t += 10)
+        {
+            CadenceVerdict tick = policy.Evaluate(
+                TestData.Signal(positionSeconds: 42), null, T0 + TimeSpan.FromSeconds(t));
+            Assert.Equal(ReactionSkipReason.NotDue, tick.Reason);
+            Assert.Null(tick.Diagnostic);
+        }
+
+        Assert.True(policy.Evaluate(
+            TestData.Signal(positionSeconds: 42), null, T0 + TimeSpan.FromSeconds(90)).Allowed);
+    }
+
+    [Fact]
+    public void SlowTickSixSecondStaticPosition_NeverResetsCadence()
+    {
+        // Slow loop: 6 s between evals (≥ the 5 s tolerance), position static (a client
+        // that reports nothing). Pre-fix: drift = 0 − 6 = −6 → phantom seek EVERY tick;
+        // post-fix: Δpos == 0 → the check never runs and the schedule survives.
+        var policy = Policy();
+        policy.Evaluate(TestData.Signal(positionSeconds: 300), null, T0);
+        policy.RecordAttempt(T0, success: true);
+
+        for (int t = 6; t <= 84; t += 6)
+        {
+            Assert.Equal(
+                ReactionSkipReason.NotDue,
+                policy.Evaluate(TestData.Signal(positionSeconds: 300), null, T0 + TimeSpan.FromSeconds(t)).Reason);
+        }
+
+        Assert.True(policy.Evaluate(
+            TestData.Signal(positionSeconds: 300), null, T0 + TimeSpan.FromSeconds(90)).Allowed);
+    }
+
+    [Fact]
+    public void RealSeekBackward_StillResetsCadence()
+    {
+        var policy = Policy();
+        policy.Evaluate(TestData.Signal(positionSeconds: 0), null, T0);
+        policy.RecordAttempt(T0, success: true);
+
+        // Normal playback keeps position in step with the wall clock.
+        Assert.Equal(
+            ReactionSkipReason.NotDue,
+            policy.Evaluate(TestData.Signal(positionSeconds: 89), null, T0 + TimeSpan.FromSeconds(89)).Reason);
+
+        // Position jumps BACK 89 s while the wall clock advances 1 s — a backward seek
+        // must reset exactly like a forward one (|drift|).
+        Assert.Equal(
+            ReactionSkipReason.NotDue,
+            policy.Evaluate(TestData.Signal(positionSeconds: 0), null, T0 + TimeSpan.FromSeconds(90)).Reason);
+
+        // Normal playback from the seek point: due 90 s after the seek, no second reset.
+        Assert.Equal(
+            ReactionSkipReason.NotDue,
+            policy.Evaluate(TestData.Signal(positionSeconds: 89), null, T0 + TimeSpan.FromSeconds(179)).Reason);
+        Assert.True(policy.Evaluate(TestData.Signal(positionSeconds: 90), null, T0 + TimeSpan.FromSeconds(180)).Allowed);
+    }
+
+    [Fact]
+    public void Seek_CarriesExactDiagnosticNumbers()
+    {
+        var policy = Policy();
+        policy.Evaluate(TestData.Signal(positionSeconds: 0), null, T0);
+        policy.RecordAttempt(T0, success: true);
+        policy.Evaluate(TestData.Signal(positionSeconds: 89), null, T0 + TimeSpan.FromSeconds(89)); // in-step anchor
+
+        // Position jumps +600 s while the wall clock advances 1 s.
+        CadenceVerdict verdict = policy.Evaluate(
+            TestData.Signal(positionSeconds: 689), null, T0 + TimeSpan.FromSeconds(90));
+
+        Assert.Equal(ReactionSkipReason.NotDue, verdict.Reason);
+        Assert.NotNull(verdict.Diagnostic);
+        Assert.True(verdict.Diagnostic!.SeekReset);
+        Assert.Equal(600d, verdict.Diagnostic.SeekDeltaPositionSeconds, 3); // 689 − 89
+        Assert.Equal(1d, verdict.Diagnostic.SeekElapsedSeconds, 3);         // 90 − 89
+        Assert.Equal(599d, verdict.Diagnostic.SeekDriftSeconds, 3);         // Δpos − elapsed
+        Assert.Equal(0, verdict.Diagnostic.QuietLineCount);                 // the seek facet only
+        Assert.Null(verdict.Diagnostic.QuietNearestOffsetSeconds);
+
+        // A plain NotDue (nothing happened) carries no diagnostic.
+        Assert.Null(policy.Evaluate(
+            TestData.Signal(positionSeconds: 690), null, T0 + TimeSpan.FromSeconds(91)).Diagnostic);
+    }
+
+    [Fact]
+    public void DialogQuiet_CarriesLineCountAndNearestOffset()
+    {
+        var policy = Policy();
+        policy.Evaluate(TestData.Signal(), null, T0);
+        policy.RecordAttempt(T0, success: true);
+
+        // Position 200 s: (175,190) sits behind (offset −10 s), (205,215) ahead
+        // (offset +5 s) — both inside the 15 s window; the NEAREST line is the ahead one.
+        CadenceVerdict verdict = policy.Evaluate(
+            TestData.Signal(positionSeconds: 200),
+            TestData.Window((175, 190, "behind"), (205, 215, "ahead")),
+            T0 + TimeSpan.FromSeconds(200));
+
+        Assert.Equal(ReactionSkipReason.DialogQuiet, verdict.Reason);
+        Assert.NotNull(verdict.Diagnostic);
+        Assert.False(verdict.Diagnostic!.SeekReset); // the quiet facet, not the seek facet
+        Assert.Equal(0d, verdict.Diagnostic.SeekDriftSeconds, 3);
+        Assert.Equal(2, verdict.Diagnostic.QuietLineCount);
+        Assert.Equal(5d, verdict.Diagnostic.QuietNearestOffsetSeconds!.Value, 3);
     }
 
     private sealed class RecordingRandom : IRandomSource

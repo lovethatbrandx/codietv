@@ -13,6 +13,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Xunit;
 
@@ -44,11 +45,36 @@ internal sealed class FakeConfigSource : IConfigSource
 internal sealed class CannedDeviceHandler : HttpMessageHandler
 {
     private readonly List<(string Method, string Fragment, Func<HttpRequestMessage, HttpResponseMessage> Responder)> _routes = new();
+
+    // Record/read lock (gate-blocker fix): SendAsync appends from HTTP-client threads
+    // while test threads poll Saw/Count/Requests inside EventuallyAsync — a plain
+    // List<T> threw "Collection was modified" mid-enumeration under parallel load.
+    // Adds serialize on the lock, so a snapshot always contains everything recorded
+    // before the read; ordering stays lock-acquisition order (unchanged semantics).
+    private readonly object _requestsSync = new();
     private readonly List<(string Method, string Uri, string Body)> _requests = new();
 
-    public IReadOnlyList<(string Method, string Uri, string Body)> Requests => _requests;
+    public IReadOnlyList<(string Method, string Uri, string Body)> Requests
+    {
+        get
+        {
+            lock (_requestsSync)
+            {
+                return _requests.ToArray(); // snapshot-on-read: callers enumerate a stable copy
+            }
+        }
+    }
 
-    public int RequestCount => _requests.Count;
+    public int RequestCount
+    {
+        get
+        {
+            lock (_requestsSync)
+            {
+                return _requests.Count;
+            }
+        }
+    }
 
     public CannedDeviceHandler Respond(string method, string pathFragment, string json, HttpStatusCode status = HttpStatusCode.OK)
     {
@@ -70,12 +96,22 @@ internal sealed class CannedDeviceHandler : HttpMessageHandler
     }
 
     public bool Saw(string method, string pathFragment)
-        => _requests.Any(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
-            && r.Uri.Contains(pathFragment, StringComparison.OrdinalIgnoreCase));
+    {
+        lock (_requestsSync)
+        {
+            return _requests.Any(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
+                && r.Uri.Contains(pathFragment, StringComparison.OrdinalIgnoreCase));
+        }
+    }
 
     public int Count(string method, string pathFragment)
-        => _requests.Count(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
-            && r.Uri.Contains(pathFragment, StringComparison.OrdinalIgnoreCase));
+    {
+        lock (_requestsSync)
+        {
+            return _requests.Count(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
+                && r.Uri.Contains(pathFragment, StringComparison.OrdinalIgnoreCase));
+        }
+    }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -83,7 +119,10 @@ internal sealed class CannedDeviceHandler : HttpMessageHandler
             ? Array.Empty<byte>()
             : await request.Content.ReadAsByteArrayAsync(cancellationToken);
         string body = Encoding.UTF8.GetString(bytes);
-        _requests.Add((request.Method.Method, request.RequestUri!.ToString(), body));
+        lock (_requestsSync)
+        {
+            _requests.Add((request.Method.Method, request.RequestUri!.ToString(), body));
+        }
 
         string path = request.RequestUri!.AbsolutePath;
         foreach ((string method, string fragment, Func<HttpRequestMessage, HttpResponseMessage> responder) in _routes)
@@ -146,10 +185,19 @@ internal sealed class FakeSubtitleProvider : ISubtitleWindowProvider
 
     public Exception? ThrowOnQuery { get; set; }
 
+    /// <summary>D4 hook: invoked inside the query (before ThrowOnQuery) so a test can
+    /// mutate the track mid-await — the stale-position re-read fact.</summary>
+    public Action<MediaSourceRef, TimeSpan>? OnQuery { get; set; }
+
+    /// <summary>D3(b): ResetBackoff is a no-op here (no ladder in the fake); the counter
+    /// pins that the coordinator calls it on every playback start.</summary>
+    public int ResetBackoffCount { get; private set; }
+
     public Task<SubtitleWindow> GetWindowAsync(MediaSourceRef source, TimeSpan position, SubtitleWindowOptions options, CancellationToken cancellationToken)
     {
         QueryCount++;
         LastQueriedSource = source;
+        OnQuery?.Invoke(source, position);
         if (ThrowOnQuery is not null)
         {
             throw ThrowOnQuery;
@@ -157,6 +205,8 @@ internal sealed class FakeSubtitleProvider : ISubtitleWindowProvider
 
         return Task.FromResult(Window);
     }
+
+    public void ResetBackoff() => ResetBackoffCount++;
 }
 
 /// <summary>Sink double: records every submitted request.</summary>
@@ -266,6 +316,34 @@ internal sealed class RecordingCaptureLogger : ICaptureLogger
 }
 
 /// <summary>
+/// ILogger double recording (level, formatted message) — promoted from
+/// DevicePairingServiceTests' private copy so log assertions share ONE implementation
+/// (D1's WatchCoordinator diagnostics assert levels, hence the level on the entry).
+/// </summary>
+internal sealed class RecordingLogger<T> : ILogger<T>
+{
+    public List<(LogLevel Level, string Message)> Entries { get; } = new();
+
+    public List<string> Messages { get; } = new();
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        string message = formatter(state, exception);
+        Entries.Add((logLevel, message));
+        Messages.Add(message);
+    }
+}
+
+/// <summary>
 /// REAL Jellyfin library shapes over a fake ILibraryManager (regression base for the
 /// GetTopParent capture bug): a library is a CollectionFolder under a UserRootFolder —
 /// the shape LibraryManager.GetVirtualFolderInfo exposes as VirtualFolderInfo.ItemId —
@@ -358,7 +436,7 @@ internal sealed class FakeLibraryParenting : IDisposable
 /// </summary>
 internal sealed class CoordinatorWorld : IDisposable
 {
-    public CoordinatorWorld(Action<CodieSettings>? configure = null, bool paired = false)
+    public CoordinatorWorld(Action<CodieSettings>? configure = null, bool paired = false, ILogger<WatchCoordinator>? log = null)
     {
         Config = new FakeConfigSource
         {
@@ -409,7 +487,8 @@ internal sealed class CoordinatorWorld : IDisposable
             Registrator.DiagnosticPrompt,
             Lock,
             Factory,
-            Clock);
+            Clock,
+            log: log);
     }
 
     public FakeConfigSource Config { get; }

@@ -8,4 +8,9 @@ namespace Codie.Companion.Capture.Subtitles;
 public interface ISubtitleWindowProvider
 {
     Task<SubtitleWindow> GetWindowAsync(MediaSourceRef source, TimeSpan position, SubtitleWindowOptions options, CancellationToken cancellationToken);
+
+    /// <summary>D3(b): clears the in-memory embedded-extraction failure backoff (all keys)
+    /// so every stream attempts again. Called unconditionally from
+    /// WatchCoordinator.OnPlaybackStart — the backoff is per-session, never persisted.</summary>
+    void ResetBackoff();
 }

@@ -32,7 +32,7 @@ public sealed class CadencePolicy : ICadencePolicy
         }
     }
 
-    public void RecordAttempt(DateTimeOffset now, bool success)
+    public DateTimeOffset RecordAttempt(DateTimeOffset now, bool success)
     {
         lock (_sync)
         {
@@ -42,6 +42,20 @@ public sealed class CadencePolicy : ICadencePolicy
             // Failure: one full cooldown (trigger.mjs — the cooldown gate advances on failure).
             // Success: the normal jittered interval.
             _nextDue = success ? now + DrawInterval() : now + _options.Interval;
+            return _nextDue.Value;
+        }
+    }
+
+    public void OnResume(DateTimeOffset now, TimeSpan position)
+    {
+        lock (_sync)
+        {
+            // Resume seam (bounce round 1): a fresh interval from the resume tick, and
+            // the anchor means "last observed position change" from HERE — the first
+            // post-resume drift is ≈0, so no phantom seek line appears at resume either.
+            Schedule(now);
+            _lastPosition = position;
+            _lastPositionAt = now;
         }
     }
 
@@ -78,59 +92,115 @@ public sealed class CadencePolicy : ICadencePolicy
             scheduleReset = true;
         }
 
-        // Seek (position jump vs wall clock): reset cadence (F15).
+        // D2: the anchor means "last observed position CHANGE" — a null anchor (first tick
+        // after a session reset) initializes without checking, and a Δpos of 0 skips the
+        // check WITHOUT touching the anchor (this kills both the same-position-every-10s
+        // client fake-seek and the slow-tick static-position false seek).
+        bool positionChanged = _lastPosition is null || _lastPosition != signal.Position;
+        CadenceDiagnostic? diagnostic = null;
         if (!scheduleReset
+            && positionChanged
             && _lastState == PlaybackState.Playing
             && _lastPosition is TimeSpan lastPos
             && _lastPositionAt is DateTimeOffset lastAt)
         {
-            double drift = (signal.Position - lastPos).TotalSeconds - (now - lastAt).TotalSeconds;
+            double deltaSeconds = (signal.Position - lastPos).TotalSeconds;
+            double elapsedSeconds = (now - lastAt).TotalSeconds;
+            double drift = deltaSeconds - elapsedSeconds;
             if (Math.Abs(drift) >= _options.SeekTolerance.TotalSeconds)
             {
                 Schedule(now);
+                diagnostic = new CadenceDiagnostic(
+                    SeekReset: true,
+                    SeekDriftSeconds: drift,
+                    SeekDeltaPositionSeconds: deltaSeconds,
+                    SeekElapsedSeconds: elapsedSeconds,
+                    QuietLineCount: 0,
+                    QuietNearestOffsetSeconds: null);
             }
         }
 
         _lastState = PlaybackState.Playing;
-        _lastPosition = signal.Position;
-        _lastPositionAt = now;
+
+        // Anchor rules: a scheduleReset re-anchors unconditionally (session reset already
+        // nulled it; resume-from-pause must not measure drift ACROSS the pause), a changed
+        // position re-anchors, an unchanged position leaves the anchor untouched.
+        if (scheduleReset || positionChanged)
+        {
+            _lastPosition = signal.Position;
+            _lastPositionAt = now;
+        }
 
         PruneAttempts(now);
         if (_attempts.Count >= Math.Max(1, _options.MaxReactionsPerHour))
         {
-            return CadenceVerdict.Skip(ReactionSkipReason.HourCapReached);
+            return SkipWith(ReactionSkipReason.HourCapReached, diagnostic);
         }
 
         // Schedule returns the due time, so the null case and the compare are one statement
         // (the old `_nextDue ?? now + DrawInterval()` fallback was unreachable).
         if (now < (_nextDue ?? Schedule(now)))
         {
-            return CadenceVerdict.Skip(ReactionSkipReason.NotDue);
+            return SkipWith(ReactionSkipReason.NotDue, diagnostic);
         }
 
-        if (_options.SkipWhenDialogRecent && window is not null && HasQuietWindowDialog(window, signal.Position))
+        if (_options.SkipWhenDialogRecent && window is not null)
         {
-            return CadenceVerdict.Skip(ReactionSkipReason.DialogQuiet);
+            QuietWindowHit? quiet = FindQuietWindowDialog(window, signal.Position);
+            if (quiet is not null)
+            {
+                return CadenceVerdict.Skip(
+                    ReactionSkipReason.DialogQuiet,
+                    new CadenceDiagnostic(
+                        SeekReset: false,
+                        SeekDriftSeconds: 0,
+                        SeekDeltaPositionSeconds: 0,
+                        SeekElapsedSeconds: 0,
+                        QuietLineCount: quiet.Value.LineCount,
+                        QuietNearestOffsetSeconds: quiet.Value.NearestOffsetSeconds));
+            }
         }
 
         return CadenceVerdict.Allow();
     }
 
-    private bool HasQuietWindowDialog(DialogWindow window, TimeSpan position)
+    private static CadenceVerdict SkipWith(ReactionSkipReason reason, CadenceDiagnostic? diagnostic)
+        => diagnostic is null ? CadenceVerdict.Skip(reason) : CadenceVerdict.Skip(reason, diagnostic);
+
+    /// <summary>D1 quiet context: the count of lines inside the quiet window plus the
+    /// signed offset (seconds, position-relative) of the line nearest the position —
+    /// positive ahead, negative behind, 0 when the position sits inside a line. Null when
+    /// no line falls in the window (the skip never fires then).</summary>
+    private QuietWindowHit? FindQuietWindowDialog(DialogWindow window, TimeSpan position)
     {
         TimeSpan quiet = _options.DialogQuietWindow;
         TimeSpan from = position - quiet;
         TimeSpan to = position + quiet;
+        int count = 0;
+        double nearest = 0;
+        double nearestAbs = double.MaxValue;
         foreach (DialogLine line in window.Lines)
         {
             if (line.Start <= to && line.End >= from)
             {
-                return true;
+                double offset = line.Start > position
+                    ? (line.Start - position).TotalSeconds
+                    : line.End < position
+                        ? (line.End - position).TotalSeconds
+                        : 0;
+                count++;
+                if (Math.Abs(offset) < nearestAbs)
+                {
+                    nearest = offset;
+                    nearestAbs = Math.Abs(offset);
+                }
             }
         }
 
-        return false;
+        return count > 0 ? new QuietWindowHit(count, nearest) : null;
     }
+
+    private readonly record struct QuietWindowHit(int LineCount, double NearestOffsetSeconds);
 
     private DateTimeOffset Schedule(DateTimeOffset now)
     {

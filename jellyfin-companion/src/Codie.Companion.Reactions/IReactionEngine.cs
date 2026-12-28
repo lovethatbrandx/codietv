@@ -49,5 +49,12 @@ public interface IReactionEngine
 {
     Task<ReactionDecision> DecideAsync(ReactionInput input, CancellationToken cancellationToken);
 
-    void RecordOutcome(ReactionRequest request, ReactionOutcome outcome);
+    /// <summary>Records the sink outcome and returns the resulting next-due (Seam 2 —
+    /// failure = exactly now + Interval, no jitter draw).</summary>
+    DateTimeOffset RecordOutcome(ReactionRequest request, ReactionOutcome outcome);
+
+    /// <summary>Resume seam (bounce round 1): forwards to the cadence policy — fresh
+    /// interval + position re-anchor at a pause→resume edge, so an overdue cadence
+    /// cannot fire an immediate attempt at resume.</summary>
+    void OnResume(DateTimeOffset now, TimeSpan position);
 }

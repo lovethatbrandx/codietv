@@ -7,6 +7,9 @@ docs sync and the 2026-11-29 library-gate capture fix) extend past 10.10 into 10
 sourced inline (Jellyfin EF-core refactor jellyfin#15368, live 10.11.8 hardware, and Jellyfin
 `LibraryManager`/`LinkedChildEntity` source). **§15** (added for the CodieTV-for-Plex wave) is the
 owner-placed cross-process limitation note — it is a product limitation, not a Jellyfin fact.
+**§16** (added at the Wave A docs sync, 2026-12-28) is shipped operator-facing behavior of the
+cadence-diagnostics/extraction-backoff wave — this plugin's own log lines and in-memory state,
+not Jellyfin-sourced.
 
 ## 1. Plugin identity & manifest
 
@@ -181,7 +184,9 @@ lists (R1) and killed the reaction path (R0) on 10.11.x.
 loader question — whether Jellyfin 10.11.9+ loads a `targetAbi 10.10.0.0` plugin at all. That wave
 carries a live reaction-path regression. Until it lands, the probe is the compatibility story, and
 "a plugin that does not load at all on 10.11.9+" is a known escalation case (not a corruption of
-the user's settings).
+the user's settings). **A dedicated handoff brief now exists: `docs/JELLYFIN12-RETARGET-BRIEF.md`**
+— scope, the ABI/loader questions, and the regression to carry; read it first when this wave is
+scheduled (the `targetAbi` in `build.yaml` remains `10.10.0.0`).
 
 ## 13. Playlists and library resolution (verified — FIX-1011; capture wording corrected by the
 library-gate capture fix, 2026-11-29)
@@ -268,6 +273,69 @@ the same CODE27 at once breaks in three independent ways:
 **Rule (owner-ratified): one companion process per CODE27 at a time** — the owner watches through
 one server at a time (the Jellyfin plugin *or* the Plex host, never both simultaneously against
 the same device).
+
+## 16. Shipped operator behavior — cadence diagnostics, extraction backoff, resume seam (Wave A, 2026-12-28)
+
+**Not Jellyfin-sourced.** This is this plugin's own logged behavior, shipped in
+`dist\CodieCompanion-0.2.2.0.zip` (spec: `docs/FIX-CADENCE-SPEC.md`). Everything below is an
+operator/server log line or in-memory state — no user-facing copy, no config surface.
+
+### Cadence verdict logging — transition-only by design
+
+`WatchCoordinator` is the only logger. The healthy steady state (per-tick `NotDue`) never logs.
+Lines an operator may see, and what they mean:
+
+| Line (message shape) | Meaning |
+|---|---|
+| `ambient cadence seek reset: drift …s over a …s position change, …s since the last position change` | A real seek (or a large observed position jump) reset the cadence, with the numbers. Since the D2 fix this fires only on observed position changes — a static position never fake-seeks, so regular progress-report gaps no longer reset cadence. |
+| `reaction path gated this tick ({Condition}) — reactions stop until it clears; position record and feed keep ticking` | The per-tick recheck failed (`user` / `item-type` / `library` / `schedule` — the first failing condition is named). Logged once on entry; silent on steady gated ticks; logs again after the path clears and re-enters. |
+| `reaction path gate cleared — reactions resume` | The recheck passed again after a gate — printed **only when the path can actually run** (suppressed while `AmbientEnabled` is off or the firmware gate holds; the skip line below carries the truth in that case). |
+| `reaction path skipped ({AmbientEnabled off \| firmware-too-old}) — position record and feed keep ticking` and `reaction path enabled (AmbientEnabled on, firmware gate clear) — reactions resume` | Toggle/firmware edges, both directions. Position recording and the context feed keep ticking through both (F19 sight ≠ speech). |
+| `ambient reaction blocked: {DialogQuiet \| HourCapReached \| DeviceBusy \| DeviceUnavailable \| FrameUnavailable}` | Due-but-blocked — exactly these five reasons, transitions only (entry logs; steady repeats silent). `DialogQuiet` carries the numbers: `N line(s) in the quiet window, nearest offset …s`. |
+| `ambient attempt succeeded/failed: turn state …, next reaction due …` | Every attempt is an event: result + the resulting next-due. A failed attempt = one full cooldown (exact `now + Interval`, no jitter), previously invisible in logs. |
+| `ambient turn dropped — device slot busy (F9/Q4)` | An ambient request lost the device slot. Ambient never queues — the frame is dropped, the cadence stays due, and the next due tick retries. |
+
+Two reading rules: a `NotDue` verdict that carries a **seek reset IS logged** (the logger reads
+the diagnostic, never the reason — a seek tick is `NotDue` by construction), while a bare `NotDue`
+never is; and the transition state resets on every session edge (playback start, owner change), so
+the first block after a change always logs.
+
+### Subtitle extraction backoff — in-memory, per session
+
+- Ladder per `(source path, stream index)`: **first failure logs loud** (full detail/stderr) →
+  silent retry after **30 s** → silent retry after **120 s** → **give-up** — exactly one line
+  (`subtitle extraction gave up after N attempts (per-session; a playback start re-arms it): …`,
+  carrying the first failure's detail). Three failures = given up for that key.
+- A backing-off or given-up stream short-circuits **before** the shared ffmpeg `SemaphoreSlim` —
+  a hung extraction never starves frame grabs.
+- Give-up is **per-session and in-memory, never persisted**: a playback start re-arms it
+  (`ResetBackoff()`, unconditional — same-session item changes re-arm too), and a plugin/host
+  restart clears it. A different episode/stream key attempts normally (item change auto-misses).
+- "Quiet retries" means **not logging** — `ICaptureLogger` stays Warn-only and never gains a
+  Debug level for this.
+- Timeout warnings now carry partial stderr; an empty timeout stderr gets the distinct marker
+  `no stderr before timeout — ffmpeg may have hung silently`.
+
+### Resume seam — the silence after pause→resume is EXPECTED
+
+After pause→resume there is **no** resume line and **no** seek-reset line — that absence is
+healthy and deliberate: the first Watching tick after the suspension restarts cadence with a
+fresh interval and re-anchors the position (no log line by design), so no overdue attempt fires
+at resume. Consequences to expect:
+
+- A pause+resume entirely between two ticks (a blip) never arms the resume — no fresh interval,
+  by design (a blip must not restart the clock).
+- If `AmbientEnabled` is off (or the firmware gate holds) at resume, the resume is **deferred**
+  until reactions re-enable — the fresh interval then starts from when reactions actually resume.
+- The anchor refresh also removed the phantom seek-reset line older builds printed at resume.
+
+### D4 residual — tick-start-anchored window after an extraction stall
+
+After a subtitle-extraction stall, the engine decision, the quiet check and `request.Position` run
+at the **fresh** post-await position, but the subtitle window and the frame feed were built at
+tick start. On that one tick `DialogQuiet` can therefore under-block (window slightly stale versus
+the fresh position). Confirmed intended; the `DialogQuiet` line's line-count/nearest-offset numbers
+make it visible live if it ever matters.
 
 ## Corrections to send back to STRUCTURE.md
 

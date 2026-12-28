@@ -29,3 +29,4 @@ credentials.json
 codie-reads/media/
 codie-reads/tmp/
 codie-reads/logs/
+__pycache__/

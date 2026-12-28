@@ -67,6 +67,15 @@ namespace Codie.Companion.Core.Playback
         private CancellationTokenSource? _lifetime;
         private Task? _loop;
 
+        // D1 transition state (operator logs — transitions only, never steady state):
+        // reset when the reaction owner changes, when a playback start lands, or when an
+        // attempt proceeds (decision.Request not null), so the next block logs anew.
+        private ReactionSkipReason? _lastBlockedReason;
+        private string? _lastGateCondition; // null = the start-gate recheck is passing
+        private string? _lastAmbientSkip;   // null = the reaction path is enabled
+        private string? _lastTickOwner;
+        private bool _resumePending; // resume seam: armed while the phase is not Watching, consumed by the first Watching tick
+
         /// <param name="diagnosticPrompt">The text-only TestReaction diagnostic (no-playback
         /// path) — REQUIRED so no host-branded string lives in Core (PLEX-ARCHITECTURE §3.2).
         /// The Jellyfin host passes its own exact sentence; the Plex host passes the
@@ -165,6 +174,11 @@ namespace Codie.Companion.Core.Playback
                 return;
             }
 
+            // D3(b): a playback start re-arms the subtitle extraction backoff —
+            // UNCONDITIONAL, never inside the firstBegin guard: same-session item changes
+            // and restarts clear the negative state too (per-session, in-memory only).
+            _subtitles.ResetBackoff();
+
             OptionSnapshot snapshot = Snapshot();
             if (!snapshot.Filter_.UserMatches(userId)
                 || !snapshot.Filter_.ItemTypeMatches(itemType)
@@ -206,6 +220,13 @@ namespace Codie.Companion.Core.Playback
                 track.LibraryIds = libraryIds?.ToArray() ?? Array.Empty<string>();
                 firstBegin = track.Phase == SessionPhase.Idle;
                 track.Phase = SessionPhase.Watching;
+
+                // D1: a playback start is a session edge — transition state does not carry
+                // across it (the next block logs as a transition, not a steady repeat).
+                _lastBlockedReason = null;
+                _lastGateCondition = null;
+                _lastAmbientSkip = null;
+                _resumePending = false; // stop→start must never fire a bogus resume
             }
 
             _registry.TryBeginSession(new WatchSessionInfo
@@ -365,6 +386,20 @@ namespace Codie.Companion.Core.Playback
                 return;
             }
 
+            // D1: a reaction-owner change is a session edge — transition state resets so
+            // the first block after the change logs (never inherits the old session's).
+            lock (_sync)
+            {
+                if (!string.Equals(_lastTickOwner, owner, StringComparison.Ordinal))
+                {
+                    _lastTickOwner = owner;
+                    _lastBlockedReason = null;
+                    _lastGateCondition = null;
+                    _lastAmbientSkip = null;
+                    _resumePending = false; // a new owner's session must never inherit a resume
+                }
+            }
+
             Track? track;
             lock (_sync)
             {
@@ -380,6 +415,11 @@ namespace Codie.Companion.Core.Playback
 
             if (track.Phase != SessionPhase.Watching)
             {
+                lock (_sync)
+                {
+                    _resumePending = true; // resume seam: the first Watching tick consumes this (engine.OnResume)
+                }
+
                 return; // suspended (paused) or idle: resume is event-driven, never tick-driven (F15)
             }
 
@@ -391,12 +431,55 @@ namespace Codie.Companion.Core.Playback
             // picked). NowWatching keeps reporting through gate-blocked ticks (F19:
             // sight ≠ speech) — only the reaction path stops.
             OptionSnapshot snapshot = Snapshot();
-            if (!snapshot.Filter_.UserMatches(track.UserId)
-                || !snapshot.Filter_.ItemTypeMatches(track.ItemType)
-                || !snapshot.Filter_.LibraryMatches(track.LibraryIds)
-                || !snapshot.Filter_.ScheduleMatches(now))
+            string? gateCondition =
+                !snapshot.Filter_.UserMatches(track.UserId) ? "user"
+                : !snapshot.Filter_.ItemTypeMatches(track.ItemType) ? "item-type"
+                : !snapshot.Filter_.LibraryMatches(track.LibraryIds) ? "library"
+                : !snapshot.Filter_.ScheduleMatches(now) ? "schedule"
+                : null;
+            if (gateCondition is not null)
             {
+                // D1 item 5: transition into the gated state, naming the first failing
+                // condition (the chain mirrors the recheck's short-circuit order). Steady
+                // gated ticks — every 1 s — stay silent.
+                bool entered;
+                lock (_sync)
+                {
+                    entered = !string.Equals(_lastGateCondition, gateCondition, StringComparison.Ordinal);
+                    _lastGateCondition = gateCondition;
+                    _lastBlockedReason = null; // the path left: a re-entered same block re-fires as a transition
+                    _lastAmbientSkip = null;   // ...and the ambient state, so a gate→ambient cross-edge re-logs the skip
+                }
+
+                if (entered)
+                {
+                    _log.LogInformation(
+                        "reaction path gated this tick ({Condition}) — reactions stop until it clears; position record and feed keep ticking",
+                        gateCondition);
+                }
+
                 return;
+            }
+
+            // The reaction-path skip state is known BEFORE the gate-cleared edge logs:
+            // while the path is still skipped (toggle off / firmware), a gate clear must
+            // not claim "reactions resume" — the skip line below carries the truth
+            // (bounce round 1: gate↔ambient cross-edge accuracy).
+            string? ambientSkip =
+                !snapshot.Config.AmbientEnabled ? "AmbientEnabled off"
+                : _status.Snapshot().Gate == "firmware-too-old" ? "firmware-too-old"
+                : null;
+
+            bool gateCleared;
+            lock (_sync)
+            {
+                gateCleared = _lastGateCondition is not null;
+                _lastGateCondition = null;
+            }
+
+            if (gateCleared && ambientSkip is null)
+            {
+                _log.LogInformation("reaction path gate cleared — reactions resume");
             }
 
             TimeSpan position = track.Position;
@@ -414,9 +497,44 @@ namespace Codie.Companion.Core.Playback
             // Sight ≠ speech (F19): the position record and the feed keep ticking when the
             // master toggle is off (AmbientEnabled) or F18 gates this device — only the
             // reaction (engine → decision → submit) is skipped. TestReaction is a
-            // separate path and never lands here.
+            // separate path and never lands here. (ambientSkip itself is computed above —
+            // the gate-cleared edge needs it first.)
             TickFrameSource? frameSource = null;
-            if (snapshot.Config.AmbientEnabled && _status.Snapshot().Gate != "firmware-too-old")
+            if (ambientSkip is not null)
+            {
+                // D1 item 6: transition into the skipped state (toggle off / firmware
+                // gate), both edges — the steady skipped tick stays silent.
+                bool entered;
+                lock (_sync)
+                {
+                    entered = !string.Equals(_lastAmbientSkip, ambientSkip, StringComparison.Ordinal);
+                    _lastAmbientSkip = ambientSkip;
+                    _lastBlockedReason = null; // the path left: a re-entered same block re-fires as a transition
+                }
+
+                if (entered)
+                {
+                    _log.LogInformation(
+                        "reaction path skipped ({Reason}) — position record and feed keep ticking",
+                        ambientSkip);
+                }
+            }
+            else
+            {
+                bool resumed;
+                lock (_sync)
+                {
+                    resumed = _lastAmbientSkip is not null;
+                    _lastAmbientSkip = null;
+                }
+
+                if (resumed)
+                {
+                    _log.LogInformation("reaction path enabled (AmbientEnabled on, firmware gate clear) — reactions resume");
+                }
+            }
+
+            if (ambientSkip is null)
             {
                 DialogWindow? window = null;
                 if (snapshot.Config.IncludeSubtitleContext && source is not null)
@@ -457,24 +575,65 @@ namespace Codie.Companion.Core.Playback
                     UserId = track.UserId,
                     UserName = track.UserName,
                     Item = item,
-                    Position = position,
+                    // D4: FRESH locked read AFTER the subtitle await — a 60 s extraction
+                    // stall must not build the reaction against a minute-old moment
+                    // (OnPlaybackProgress writes track.Position under _sync). The tick-
+                    // start `position` stays with the subtitle window and TickFrameSource
+                    // (documented residuals — tick-start anchored).
+                    Position = ReadTrackPosition(track),
                     State = PlaybackState.Playing,
                 };
+
+                // Resume seam (bounce round 1): the first Watching tick after suspension
+                // restarts the cadence BEFORE deciding — a pause past nextDue would
+                // otherwise fire an OVERDUE attempt here (Δpos==0 skips the drift check,
+                // so nothing else reschedules it). The signal's position is D4's fresh
+                // locked read, so the re-anchor and this tick's drift base agree.
+                bool resumeDue;
+                lock (_sync)
+                {
+                    resumeDue = _resumePending;
+                    _resumePending = false;
+                }
+
+                if (resumeDue)
+                {
+                    engine.OnResume(now, signal.Position);
+                }
 
                 ReactionDecision decision = await engine
                     .DecideAsync(new ReactionInput { Signal = signal, Trigger = TriggerKind.AmbientTick, Window = window }, cancellationToken)
                     .ConfigureAwait(false);
 
+                // D1 item 1: the seek-reset line reads the DIAGNOSTIC, never the reason —
+                // a NotDue verdict carrying SeekReset IS logged (a seek tick is NotDue by
+                // construction), while a bare NotDue stays silent below.
+                if (decision.Diagnostic is { SeekReset: true } seek)
+                {
+                    _log.LogInformation(
+                        "ambient cadence seek reset: drift {DriftSeconds:F1}s over a {DeltaPositionSeconds:F1}s position change, {ElapsedSeconds:F1}s since the last position change",
+                        seek.SeekDriftSeconds,
+                        seek.SeekDeltaPositionSeconds,
+                        seek.SeekElapsedSeconds);
+                }
+
                 if (decision.Request is not null)
                 {
                     ReactionRequest request = decision.Request;
+
+                    // An attempt proceeds: the blocked-reason transition state clears so
+                    // the NEXT block logs as a transition again.
+                    lock (_sync)
+                    {
+                        _lastBlockedReason = null;
+                    }
 
                     // Device turn admission (§2d): ambient NEVER queues — losing the slot after
                     // the gate check drops this frame (never resent; the next due tick
                     // re-captures) and the cadence stays due, so the next tick retries.
                     if (!_turnLock.TryAcquireAmbient(out IDisposable? ambientLease))
                     {
-                        _log.LogDebug("ambient turn dropped — device slot busy (F9/Q4)");
+                        _log.LogInformation("ambient turn dropped — device slot busy (F9/Q4)");
                     }
                     else
                     {
@@ -482,13 +641,28 @@ namespace Codie.Companion.Core.Playback
                         {
                             _status.ReportLastReaction(new LastReactionStatusInfo(now, null, "pending"));
                             ReactionOutcome outcome = await _sink.SubmitAsync(request, cancellationToken).ConfigureAwait(false);
-                            engine.RecordOutcome(request, outcome);
+                            DateTimeOffset nextDue = engine.RecordOutcome(request, outcome);
+
+                            // D1 item 3: every attempt is an event — result, turn state and
+                            // the resulting next-due (the failure cooldown was invisible
+                            // before Seam 2). The diagnostic-path RecordOutcome site does
+                            // NOT log (spec-silent).
+                            _log.LogInformation(
+                                "ambient attempt {AttemptResult}: turn state {TurnState}, next reaction due {NextDueUtc:O}",
+                                outcome.IsSuccess ? "succeeded" : "failed",
+                                outcome.State,
+                                nextDue);
+
                             _status.ReportLastReaction(new LastReactionStatusInfo(
                                 At: now,
                                 Text: outcome.AssistantText,
                                 TurnState: outcome.IsSuccess ? "done" : "failed"));
                         }
                     }
+                }
+                else
+                {
+                    NoteBlockedReason(decision);
                 }
             }
 
@@ -935,6 +1109,58 @@ namespace Codie.Companion.Core.Playback
         }
 
         /* ---------------- helpers ---------------- */
+
+        /// <summary>D4: fresh locked read of the track position — mirrors how
+        /// OnPlaybackProgress writes it under <c>_sync</c> (:240).</summary>
+        private TimeSpan ReadTrackPosition(Track track)
+        {
+            lock (_sync)
+            {
+                return track.Position;
+            }
+        }
+
+        /// <summary>D1 item 2: exactly five due-but-blocked reasons enter the transition
+        /// logger (transitions only — these return on every 1 s tick pathologically).
+        /// NotDue/Paused/Stopped/NoDialog/BlockedContent are spec-excluded and never
+        /// touch the transition state.</summary>
+        private void NoteBlockedReason(ReactionDecision decision)
+        {
+            if (decision.SkipReason is not (ReactionSkipReason.DialogQuiet
+                or ReactionSkipReason.HourCapReached
+                or ReactionSkipReason.DeviceBusy
+                or ReactionSkipReason.DeviceUnavailable
+                or ReactionSkipReason.FrameUnavailable))
+            {
+                return;
+            }
+
+            bool entered;
+            lock (_sync)
+            {
+                entered = _lastBlockedReason != decision.SkipReason;
+                _lastBlockedReason = decision.SkipReason;
+            }
+
+            if (!entered)
+            {
+                return;
+            }
+
+            if (decision.SkipReason == ReactionSkipReason.DialogQuiet
+                && decision.Diagnostic is { QuietLineCount: > 0 } quiet)
+            {
+                // Owner-pre-brief: the quiet lines carry the numbers so any later
+                // over-blocking complaint is an informed call, not a guess.
+                _log.LogInformation(
+                    "ambient reaction blocked: DialogQuiet — {QuietLineCount} line(s) in the quiet window, nearest offset {NearestOffsetSeconds:F1}s",
+                    quiet.QuietLineCount,
+                    quiet.QuietNearestOffsetSeconds ?? 0);
+                return;
+            }
+
+            _log.LogInformation("ambient reaction blocked: {Reason}", decision.SkipReason);
+        }
 
         private OptionSnapshot Snapshot()
             => OptionSnapshot.From(_config.Current, _pairing?.LastAiLanguage ?? "en");

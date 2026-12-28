@@ -81,22 +81,8 @@ public class DevicePairingServiceTests
         public void Dispose() => Factory.Dispose();
     }
 
-    private sealed class RecordingLogger : ILogger<DevicePairingService>
-    {
-        public List<string> Messages { get; } = new();
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter)
-            => Messages.Add(formatter(state, exception));
-    }
+    // The recording logger is the SHARED TestWorld.RecordingLogger<T> — promoted from this
+    // file's private copy so D1's WatchCoordinator diagnostics tests reuse one double.
 
     [Fact]
     public async Task GatedDevice_A5xxOnTheNextPoll_KeepsTheProvenGateAndFirmware()
@@ -144,7 +130,7 @@ public class DevicePairingServiceTests
     [Fact]
     public async Task FloorFailure_LogsTheDevicesRawCapabilityMap()
     {
-        var log = new RecordingLogger();
+        var log = new RecordingLogger<DevicePairingService>();
         using Fixture fixture = new(system: _ => CannedDeviceHandler.Json(HttpStatusCode.OK, GatedSystem), log: log);
 
         await fixture.Service.RefreshStatusAsync(CancellationToken.None);
@@ -161,7 +147,7 @@ public class DevicePairingServiceTests
     [Fact]
     public async Task FloorMet_LogsNothing()
     {
-        var log = new RecordingLogger();
+        var log = new RecordingLogger<DevicePairingService>();
         using Fixture fixture = new(system: _ => CannedDeviceHandler.Json(HttpStatusCode.OK, HealthySystem), log: log);
 
         await fixture.Service.RefreshStatusAsync(CancellationToken.None);
@@ -190,7 +176,7 @@ public class DevicePairingServiceTests
     [Fact]
     public async Task RouteProbe_Router404WithEmptyBody_IsPre160_FirmwareTooOld_AndRawMapLogged()
     {
-        var log = new RecordingLogger();
+        var log = new RecordingLogger<DevicePairingService>();
         using Fixture fixture = new(system: _ => CannedDeviceHandler.Json(HttpStatusCode.OK, RealDeviceSystem), log: log);
         fixture.Http.Respond("GET", "/data/user/tool-integrations", string.Empty, HttpStatusCode.NotFound);
 

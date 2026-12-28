@@ -483,4 +483,183 @@ public class SubtitleWindowProviderTests : IDisposable
         Assert.Equal(SubtitleWindowStatus.Ok, third.Status);
         Assert.Equal(2, reads); // mtime change invalidates the entry
     }
+
+    // --- Wave A (FIX-CADENCE-SPEC D3): embedded-extraction failure backoff ---
+    // Ladder: fail 1 → 30 s rung (loud), fail 2 → 120 s rung (silent), fail 3 → give-up
+    // (one line). The clock seam walks it; no real waits.
+
+    private DateTimeOffset _now = new(2026, 11, 24, 12, 0, 0, TimeSpan.Zero);
+
+    private SubtitleWindowProvider BackoffProvider(SemaphoreSlim? gate = null)
+        => new(new FixedLocator("ffmpeg"), _runner, _cacheDir, ffmpegGate: gate, log: _log, clock: () => _now);
+
+    private void FailNext(string stderr = "conversion failed")
+        => _runner.RespondWith(_ => FakeProcessRunner.Ok(exitCode: 1, stdErr: stderr));
+
+    private static MediaSourceRef EmbeddedMedia(string path)
+        => Source(path, TimeSpan.FromMinutes(100), Embedded("subrip", 0));
+
+    /// <summary>Queries the window and pins the extraction-failed status inline.</summary>
+    private static async Task AssertExtractionFailsAsync(SubtitleWindowProvider provider, MediaSourceRef source)
+    {
+        SubtitleWindow result = await provider.GetWindowAsync(source, TimeSpan.Zero, Window30x5, CancellationToken.None);
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, result.Status);
+    }
+
+    [Fact]
+    public async Task ExtractionFailure_SecondCallShortCircuits_GateAndRunnerUntouched()
+    {
+        // The whole point of D3(b): a backing-off stream must NOT re-run ffmpeg (the 60 s
+        // hang used to re-fire every 1 s tick) and must leave the shared gate free for
+        // frame grabs. The injected gate's CurrentCount stays 1 — never acquired.
+        string media = _temp.File("backoff.mkv");
+        File.WriteAllBytes(media, Array.Empty<byte>());
+        FailNext();
+        var source = EmbeddedMedia(media);
+        var gate = new SemaphoreSlim(1, 1);
+        var provider = BackoffProvider(gate);
+
+        SubtitleWindow first = await provider.GetWindowAsync(source, TimeSpan.Zero, Window30x5, CancellationToken.None);
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, first.Status);
+        Assert.Single(_runner.Requests);
+        Assert.Contains(_log.Warns, w => w.Contains("conversion failed", StringComparison.Ordinal)); // first failure loud
+
+        // Immediate second query: inside the 30 s rung (clock static) → short-circuit.
+        SubtitleWindow second = await provider.GetWindowAsync(source, TimeSpan.Zero, Window30x5, CancellationToken.None);
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, second.Status);
+        Assert.Single(_runner.Requests);   // runner never invoked
+        Assert.Equal(1, gate.CurrentCount); // gate never acquired
+    }
+
+    [Fact]
+    public async Task ExtractionBackoff_WalksLadderToGiveUp_ExactlyOneGiveUpLine()
+    {
+        string media = _temp.File("ladder.mkv");
+        File.WriteAllBytes(media, Array.Empty<byte>());
+        var source = EmbeddedMedia(media);
+        var provider = BackoffProvider();
+        const string firstStderr = "conversion failed: invalid data found when processing input";
+
+        // Attempt 1 (t0): loud, full stderr.
+        FailNext(firstStderr);
+        await AssertExtractionFailsAsync(provider, source);
+        Assert.Single(_runner.Requests);
+        Assert.Contains(_log.Warns, w => w.Contains(firstStderr, StringComparison.Ordinal)); // full stderr, not a summary
+
+        // Inside the 30 s rung: short-circuit, still one request, still one warn.
+        await AssertExtractionFailsAsync(provider, source);
+        Assert.Single(_runner.Requests);
+        Assert.Single(_log.Warns);
+
+        // Past the 30 s rung (attempt 2): silent — state only, no new warn.
+        _now += TimeSpan.FromSeconds(31);
+        FailNext(firstStderr);
+        await AssertExtractionFailsAsync(provider, source);
+        Assert.Equal(2, _runner.Requests.Count);
+        Assert.Single(_log.Warns);
+
+        // Past the 120 s rung (attempt 3): the ladder exhausts → exactly ONE give-up line.
+        _now += TimeSpan.FromSeconds(121);
+        FailNext(firstStderr);
+        await AssertExtractionFailsAsync(provider, source);
+        Assert.Equal(3, _runner.Requests.Count);
+        Assert.Equal(2, _log.Warns.Count); // first failure + one give-up
+        Assert.Single(_log.Warns, w => w.Contains("gave up after 3 attempts", StringComparison.Ordinal));
+
+        // Given up: further queries never reach the runner or add lines.
+        await AssertExtractionFailsAsync(provider, source);
+        Assert.Equal(3, _runner.Requests.Count);
+        Assert.Equal(2, _log.Warns.Count);
+    }
+
+    [Fact]
+    public async Task ExtractionTimeout_WarnCarriesStderr_EmptyStderrGetsDistinctMarker()
+    {
+        string mediaWithStderr = _temp.File("timeout-stderr.mkv");
+        File.WriteAllBytes(mediaWithStderr, Array.Empty<byte>());
+        _runner.Respond(FakeProcessRunner.TimedOut("partial frames decoded before the kill"));
+
+        SubtitleWindow timedOut = await Provider().GetWindowAsync(
+            EmbeddedMedia(mediaWithStderr), TimeSpan.Zero, Window30x5, CancellationToken.None);
+
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, timedOut.Status);
+        Assert.Contains(_log.Warns, w => w.Contains("partial frames decoded before the kill", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log.Warns, w => w.Contains("no stderr before timeout", StringComparison.Ordinal));
+
+        // A silent hang must be diagnosable from the log alone: distinct marker, never an
+        // empty string that reads as "no message captured".
+        string mediaSilent = _temp.File("timeout-silent.mkv");
+        File.WriteAllBytes(mediaSilent, Array.Empty<byte>());
+        _runner.Respond(FakeProcessRunner.TimedOut());
+
+        SubtitleWindow silent = await Provider().GetWindowAsync(
+            EmbeddedMedia(mediaSilent), TimeSpan.Zero, Window30x5, CancellationToken.None);
+
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, silent.Status);
+        Assert.Contains(_log.Warns, w => w.Contains("no stderr before timeout", StringComparison.Ordinal));
+        Assert.Contains(_log.Warns, w => w.Contains("ffmpeg may have hung silently", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ResetBackoff_RearmsAGivenUpStream()
+    {
+        string media = _temp.File("rearm.mkv");
+        File.WriteAllBytes(media, Array.Empty<byte>());
+        var source = EmbeddedMedia(media);
+        var provider = BackoffProvider();
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            FailNext();
+            await provider.GetWindowAsync(source, TimeSpan.Zero, Window30x5, CancellationToken.None);
+            _now += TimeSpan.FromSeconds(121); // clear whichever rung applies
+        }
+
+        Assert.Equal(3, _runner.Requests.Count); // given up
+        Assert.Single(_log.Warns, w => w.Contains("gave up after 3 attempts", StringComparison.Ordinal));
+
+        provider.ResetBackoff(); // the coordinator calls this on every playback start
+
+        FailNext();
+        SubtitleWindow rearmed = await provider.GetWindowAsync(source, TimeSpan.Zero, Window30x5, CancellationToken.None);
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, rearmed.Status);
+        Assert.Equal(4, _runner.Requests.Count); // attempts again — negative state cleared
+        Assert.Equal(3, _log.Warns.Count); // the fresh first failure is loud again (2 before reset + 1)
+        Assert.Contains("conversion failed", _log.Warns[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NewSourcePath_AutoMissesTheBackoff_NewKeyAttemptsNormally()
+    {
+        // The key is (source.Path, stream index): a next episode / item change is a
+        // different path → no entry → extraction attempts, even while the old key is
+        // given up.
+        string oldMedia = _temp.File("old-episode.mkv");
+        File.WriteAllBytes(oldMedia, Array.Empty<byte>());
+        string newMedia = _temp.File("new-episode.mkv");
+        File.WriteAllBytes(newMedia, Array.Empty<byte>());
+        var oldSource = EmbeddedMedia(oldMedia);
+        var newSource = EmbeddedMedia(newMedia);
+        var provider = BackoffProvider();
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            FailNext();
+            await provider.GetWindowAsync(oldSource, TimeSpan.Zero, Window30x5, CancellationToken.None);
+            _now += TimeSpan.FromSeconds(121);
+        }
+
+        Assert.Equal(3, _runner.Requests.Count); // old key given up
+
+        FailNext();
+        SubtitleWindow next = await provider.GetWindowAsync(newSource, TimeSpan.Zero, Window30x5, CancellationToken.None);
+
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, next.Status);
+        Assert.Equal(4, _runner.Requests.Count); // NEW key attempted — the give-up never leaks across paths
+
+        // …and the old key is still given up.
+        SubtitleWindow oldAgain = await provider.GetWindowAsync(oldSource, TimeSpan.Zero, Window30x5, CancellationToken.None);
+        Assert.Equal(SubtitleWindowStatus.ExtractionFailed, oldAgain.Status);
+        Assert.Equal(4, _runner.Requests.Count);
+    }
 }

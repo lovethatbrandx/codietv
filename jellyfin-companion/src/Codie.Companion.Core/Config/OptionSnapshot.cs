@@ -265,10 +265,16 @@ namespace Codie.Companion.Core.Config
             return inner.Evaluate(signal, window, now);
         }
 
-        public void RecordAttempt(DateTimeOffset now, bool success)
+        public DateTimeOffset RecordAttempt(DateTimeOffset now, bool success)
         {
             ICadencePolicy inner = Current();
-            inner.RecordAttempt(now, success);
+            return inner.RecordAttempt(now, success);
+        }
+
+        public void OnResume(DateTimeOffset now, TimeSpan position)
+        {
+            ICadencePolicy inner = Current();
+            inner.OnResume(now, position);
         }
 
         private ICadencePolicy Current()

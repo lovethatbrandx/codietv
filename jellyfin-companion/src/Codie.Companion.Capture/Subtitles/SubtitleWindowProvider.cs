@@ -18,6 +18,7 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
     private readonly IProcessRunner _runner;
     private readonly SemaphoreSlim _ffmpegGate;
     private readonly EmbeddedSubtitleCache _cache;
+    private readonly SubtitleExtractionBackoff _backoff;
     private readonly ExternalSubtitleCache _externalCache = new();
     private readonly Func<string, byte[]> _readAllBytes;
     private readonly IPathSubstitutor _pathSubstitutor;
@@ -29,6 +30,8 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
     /// falls back to its own private gate (self-serialized only — cross-component exclusion off).
     /// </param>
     /// <param name="readAllBytes">External-file read seam (tests count re-reads); defaults to File.ReadAllBytes.</param>
+    /// <param name="clock">Time seam for the D3(b) extraction backoff ladder (tests walk the
+    /// rungs without real 30 s/120 s waits); defaults to UtcNow.</param>
     public SubtitleWindowProvider(
         IFfmpegLocator locator,
         IProcessRunner runner,
@@ -36,7 +39,8 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
         SemaphoreSlim? ffmpegGate = null,
         IPathSubstitutor? pathSubstitutor = null,
         ICaptureLogger? log = null,
-        Func<string, byte[]>? readAllBytes = null)
+        Func<string, byte[]>? readAllBytes = null,
+        Func<DateTimeOffset>? clock = null)
     {
         _locator = locator ?? throw new ArgumentNullException(nameof(locator));
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
@@ -45,8 +49,11 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
         _pathSubstitutor = pathSubstitutor ?? NoopPathSubstitutor.Instance;
         _log = log ?? NullCaptureLogger.Instance;
         _cache = new EmbeddedSubtitleCache(cacheDirectory ?? throw new ArgumentNullException(nameof(cacheDirectory)));
+        _backoff = new SubtitleExtractionBackoff(_log, clock);
         Directory.CreateDirectory(cacheDirectory);
     }
+
+    public void ResetBackoff() => _backoff.Reset();
 
     public async Task<SubtitleWindow> GetWindowAsync(MediaSourceRef source, TimeSpan position, SubtitleWindowOptions options, CancellationToken cancellationToken)
     {
@@ -292,6 +299,14 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
             }
         }
 
+        // D3(b): negative-state short-circuit BEFORE the shared ffmpeg gate and the runner —
+        // a backing-off or given-up stream returns ExtractionFailed without contending the
+        // one SemaphoreSlim the frame extractor shares (and without re-running a 60 s hang).
+        if (_backoff.IsBackingOff(source.Path, streamIndex))
+        {
+            return LoadResult.Fail(LoadStatus.ExtractionFailed);
+        }
+
         return await ExtractEmbeddedAsync(candidate, source, cachePath, cancellationToken).ConfigureAwait(false);
     }
 
@@ -304,6 +319,7 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
             return LoadResult.Fail(LoadStatus.ExtractionFailed);
         }
 
+        int streamIndex = candidate.EmbeddedStreamIndex!.Value;
         int ordinal = SubtitleOrdinal(source, candidate);
         string tempPath = $"{cachePath}.tmp{Guid.NewGuid():N}";
         try
@@ -337,13 +353,20 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
                 ProcessResult result = await _runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
                 if (result.TimedOut)
                 {
-                    _log.Warn($"subtitle extraction timed out: {Describe(candidate)}");
+                    // D3(c): partial stderr on timeout (SystemProcessRunner returns it) so a
+                    // silent hang is diagnosable from the log alone — distinct marker when
+                    // ffmpeg wrote nothing before the kill. Backoff owns the warn (first
+                    // failure loud, later attempts silent).
+                    string stderr = string.IsNullOrWhiteSpace(result.StandardError)
+                        ? SubtitleExtractionBackoff.NoStderrBeforeTimeout
+                        : result.StandardError.Trim();
+                    _backoff.RecordFailure(source.Path, streamIndex, $"subtitle extraction timed out: {Describe(candidate)} — {stderr}");
                     return LoadResult.Fail(LoadStatus.ExtractionFailed);
                 }
 
                 if (result.ExitCode != 0 || !File.Exists(tempPath))
                 {
-                    _log.Warn($"subtitle extraction failed ({result.ExitCode}): {result.StandardError.Trim()}");
+                    _backoff.RecordFailure(source.Path, streamIndex, $"subtitle extraction failed ({result.ExitCode}): {result.StandardError.Trim()}");
                     return LoadResult.Fail(LoadStatus.ExtractionFailed);
                 }
             }
@@ -355,6 +378,8 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
             LoadResult parsed = ParseOrFail(SubtitleFormat.Srt, SubtitleEncoding.Decode(File.ReadAllBytes(tempPath)));
             if (parsed.Status != LoadStatus.Ok)
             {
+                // Post-extract parse failure (empty/unparseable SRT) counts against the ladder too.
+                _backoff.RecordFailure(source.Path, streamIndex, $"subtitle extraction produced no cues (unparseable SRT): {Describe(candidate)}");
                 return parsed;
             }
 
@@ -363,7 +388,7 @@ public sealed class SubtitleWindowProvider : ISubtitleWindowProvider
         }
         catch (IOException ex)
         {
-            _log.Warn($"subtitle extraction I/O failure: {ex.Message}");
+            _backoff.RecordFailure(source.Path, streamIndex, $"subtitle extraction I/O failure: {ex.Message}");
             return LoadResult.Fail(LoadStatus.ExtractionFailed);
         }
         finally
