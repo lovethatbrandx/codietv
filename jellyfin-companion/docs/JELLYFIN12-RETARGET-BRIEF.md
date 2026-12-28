@@ -81,6 +81,17 @@ Agent IDs are CASE-SENSITIVE (`GAVIN`, not `gavin`).
 - Server-upgrade timing vs. release timing (plugin must be uninstalled during the server
   upgrade — the owner does this by hand; live pairing needs a human at the device anyway).
 
+## Branch strategy (owner decision, 2026-12-28)
+
+- **`release/10.11`** (at `379fe6d`, tag `v0.2.2-jellyfin10`) = the last 10.11-compatible line.
+  **Never merge it with main** — after this retarget the lines are net8.0 vs net10.0 and can
+  never reconcile. Open it ONLY for a 10.11 hotfix: fix there → bump 0.2.3.0 → pack with the
+  old manifest entry. Do the retarget itself ON MAIN (pack.ps1, agents, and docs all point at
+  main; don't invert the setup).
+- Manifest side (independent of git): `build.yaml`'s `versions:` list carries BOTH entries —
+  `0.2.2.0 / 10.10.0.0` (10.11 users) plus the new `0.3.x / 12.0.0.0`. `dist/` zips are
+  gitignored, so `release/10.11` is the only source for rebuilding a 10.11-era fix.
+
 ## Non-goals / do not redo
 
 - Wave A (cadence diagnostics, seek fix, subtitle backoff) is a SEPARATE, already-shipped wave —

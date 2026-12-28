@@ -102,6 +102,11 @@ them.
   0.2.1.0 zips would be ambiguous for the CodieHub manifest. Version drift note: this section's
   "released" line still says 0.2.0.0 — no confirmed CodieHub-published release past 0.2.0.0;
   0.2.1.0/0.2.2.0 have only existed as box-local builds so far.)
+- **Branch `release/10.11`** (at `379fe6d`, tag `v0.2.2-jellyfin10`, pushed) = last
+  10.11-compatible line, created for the Jellyfin 12 retarget (see
+  `docs/JELLYFIN12-RETARGET-BRIEF.md`). **Never merge with main** — net8.0 vs net10.0 diverge
+  permanently at the retarget; open ONLY for a 10.11 hotfix (fix → bump 0.2.3.0 → pack). The
+  retarget runs ON MAIN.
 
 - **Released 2026-11-29 evening — CodieTV 0.2.0.0** (`dist\CodieCompanion-0.2.0.0.zip`): the rename
   wave (owner: "CodieTV everywhere" — plugin display name, page titles, meta.json, CodieHub manifest;
