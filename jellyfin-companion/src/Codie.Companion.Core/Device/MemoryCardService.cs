@@ -2,13 +2,13 @@ using System.Text.Json;
 using Codie.Code27.Clients;
 using Codie.Code27.Http;
 using Codie.Code27.Models;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Playback;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>
     /// Optional memory cards (F6 / WAVE3-SPEC §2h): while <c>MemoryCardsEnabled</c> (default
@@ -82,7 +82,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             {
                 string content = BuildCardContent(e);
 
-                PluginConfiguration cfg = _config.Current;
+                CodieSettings cfg = _config.Current;
                 DeviceClientSet set = _clients.Get();
                 string? characterId = await ResolveCharacterIdAsync(set, cfg, cancellationToken).ConfigureAwait(false);
                 if (characterId is null)
@@ -142,7 +142,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         {
             try
             {
-                PluginConfiguration cfg = _config.Current;
+                CodieSettings cfg = _config.Current;
                 if (!cfg.IsPaired)
                 {
                     return;
@@ -173,7 +173,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// </summary>
         public static async Task DeleteManagedCardsAsync(
             DeviceClientSet set,
-            PluginConfiguration cfg,
+            CodieSettings cfg,
             CancellationToken cancellationToken,
             ILogger? log = null)
         {
@@ -232,7 +232,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             }
         }
 
-        private Task<string?> ResolveCharacterIdAsync(DeviceClientSet set, PluginConfiguration cfg, CancellationToken cancellationToken)
+        private Task<string?> ResolveCharacterIdAsync(DeviceClientSet set, CodieSettings cfg, CancellationToken cancellationToken)
         {
             string key = string.Join('|', cfg.DeviceBaseUrl, cfg.LocalSecret);
             lock (_sync)
@@ -246,7 +246,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             return ResolveAndCacheAsync(set, cfg, key, cancellationToken);
         }
 
-        private async Task<string?> ResolveAndCacheAsync(DeviceClientSet set, PluginConfiguration cfg, string key, CancellationToken cancellationToken)
+        private async Task<string?> ResolveAndCacheAsync(DeviceClientSet set, CodieSettings cfg, string key, CancellationToken cancellationToken)
         {
             string? id = await TryResolveCharacterIdAsync(set, cfg, cancellationToken).ConfigureAwait(false);
             lock (_sync)
@@ -274,7 +274,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// after catalog + card cleanup) depends on the difference. Every other caller
         /// catches broadly and degrades in place, so only the Unpair path changes.
         /// </remarks>
-        private static async Task<string?> TryResolveCharacterIdAsync(DeviceClientSet set, PluginConfiguration cfg, CancellationToken cancellationToken)
+        private static async Task<string?> TryResolveCharacterIdAsync(DeviceClientSet set, CodieSettings cfg, CancellationToken cancellationToken)
         {
             if (!cfg.IsPaired)
             {

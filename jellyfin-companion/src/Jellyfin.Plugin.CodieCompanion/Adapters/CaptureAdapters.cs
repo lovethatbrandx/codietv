@@ -1,5 +1,6 @@
 using Codie.Companion.Capture;
 using Codie.Companion.Capture.Subtitles;
+using Codie.Companion.Core.Config;
 using Jellyfin.Plugin.CodieCompanion.Config;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Configuration;

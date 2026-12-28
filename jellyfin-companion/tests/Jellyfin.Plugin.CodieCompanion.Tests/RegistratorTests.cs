@@ -1,8 +1,10 @@
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
+using Codie.Companion.Core.Config;
 using Jellyfin.Plugin.CodieCompanion.Playback;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Reactions;
+using Codie.Companion.Core.Status;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -160,7 +162,7 @@ public class RegistratorTests
 
         WatchCoordinator coordinator = host.GetRequiredService<WatchCoordinator>();
         PlaybackObserver observer = host.GetRequiredService<PlaybackObserver>();
-        Device.ToolIntegrationHost toolHost = host.GetRequiredService<Device.ToolIntegrationHost>();
+        ToolIntegrationHost toolHost = host.GetRequiredService<ToolIntegrationHost>();
 
         Assert.Contains(hosted, s => ReferenceEquals(s, coordinator)); // §2a: ONE cadence loop
         Assert.Contains(hosted, s => ReferenceEquals(s, observer));
@@ -173,10 +175,10 @@ public class RegistratorTests
     {
         using ServiceProvider host = BuildFullHost();
 
-        Assert.Same(host.GetRequiredService<Device.TurnLock>(), host.GetRequiredService<Device.TurnLock>());
-        Assert.Same(host.GetRequiredService<Device.DeviceClientFactory>(), host.GetRequiredService<Device.DeviceClientFactory>());
-        Assert.Same(host.GetRequiredService<Device.DevicePairingService>(), host.GetRequiredService<Device.DevicePairingService>());
-        Assert.Same(host.GetRequiredService<Device.IConversationContextFeed>(), host.GetRequiredService<Device.IConversationContextFeed>());
+        Assert.Same(host.GetRequiredService<TurnLock>(), host.GetRequiredService<TurnLock>());
+        Assert.Same(host.GetRequiredService<DeviceClientFactory>(), host.GetRequiredService<DeviceClientFactory>());
+        Assert.Same(host.GetRequiredService<DevicePairingService>(), host.GetRequiredService<DevicePairingService>());
+        Assert.Same(host.GetRequiredService<IConversationContextFeed>(), host.GetRequiredService<IConversationContextFeed>());
         Assert.Same(host.GetRequiredService<IReactionSink>(), host.GetRequiredService<IReactionSink>());
     }
 
@@ -215,7 +217,7 @@ public class RegistratorTests
         // so the graph sees an explicit paired, cards-on configuration. Last registration wins.
         var config = new FakeConfigSource
         {
-            Current = new PluginConfiguration
+            Current = new CodieSettings
             {
                 DeviceBaseUrl = "http://127.0.0.1:8081",
                 LocalSecret = "secret",

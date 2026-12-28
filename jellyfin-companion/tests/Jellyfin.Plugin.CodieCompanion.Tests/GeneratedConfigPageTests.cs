@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.CodieCompanion.Api;
+using Codie.Companion.Core.Api;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -102,7 +103,7 @@ public class GeneratedConfigPageTests
     public void GeneratedPage_AssetRefs_MatchTheServedRouteAndWhitelist()
     {
         string page = ReadEmbeddedPage();
-        string expectedPrefix = "../" + CodieUiAssets.RoutePrefix + "/";
+        string expectedPrefix = "../" + UiAssets.RoutePrefix + "/";
 
         var refs = AssetRefs.Matches(page)
             .Select(m => m.Groups[1].Value)
@@ -122,7 +123,7 @@ public class GeneratedConfigPageTests
         foreach (string reference in refs)
         {
             string name = reference[expectedPrefix.Length..];
-            Assert.Contains(name, CodieUiAssets.ContentTypes.Keys);
+            Assert.Contains(name, UiAssets.ContentTypes.Keys);
             Assert.Equal(name, Path.GetFileName(name)); // no path segments, ever
         }
     }

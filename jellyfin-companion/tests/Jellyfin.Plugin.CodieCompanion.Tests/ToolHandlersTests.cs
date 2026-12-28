@@ -1,9 +1,9 @@
 using System.Text.Json;
 using Codie.Code27.Models;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Reactions;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -18,7 +18,7 @@ public class ToolHandlersTests
 
     private sealed class World
     {
-        public World(Action<PluginConfiguration>? configure = null)
+        public World(Action<CodieSettings>? configure = null)
         {
             Config = new FakeConfigSource();
             configure?.Invoke(Config.Current);

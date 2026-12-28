@@ -1,5 +1,6 @@
 using System.Reflection;
 using Jellyfin.Plugin.CodieCompanion.Api;
+using Codie.Companion.Core.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Xunit;
@@ -35,7 +36,7 @@ public class CodieUiAssetEndpointTests
     [Fact]
     public void Whitelist_IsExactlyTheConfigUiFiles()
     {
-        Assert.Equal(ExpectedWhitelist, CodieUiAssets.ContentTypes.Keys.ToArray());
+        Assert.Equal(ExpectedWhitelist, UiAssets.ContentTypes.Keys.ToArray());
     }
 
     [Theory]
@@ -86,7 +87,7 @@ public class CodieUiAssetEndpointTests
         Assert.NotNull(controllerType.GetCustomAttribute<AllowAnonymousAttribute>());
         Assert.Null(controllerType.GetCustomAttribute<AuthorizeAttribute>());
         Assert.Equal(
-            CodieUiAssets.RoutePrefix,
+            UiAssets.RoutePrefix,
             controllerType.GetCustomAttribute<RouteAttribute>()?.Template);
     }
 }

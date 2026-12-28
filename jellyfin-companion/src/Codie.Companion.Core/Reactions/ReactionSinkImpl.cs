@@ -5,12 +5,12 @@ using Codie.Code27.Models;
 using Codie.Companion.Capture;
 using Codie.Companion.Capture.Subtitles;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Status;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Reactions
+namespace Codie.Companion.Core.Reactions
 {
     /// <summary>
     /// v1 <see cref="IReactionSink"/> (STRUCTURE §3.5: chat turns only) — and the home of

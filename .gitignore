@@ -19,3 +19,13 @@ Thumbs.db
 # Logs (device logs may contain network details — keep local)
 *.log
 TestResults/
+
+# Codie Reads (codie-reads/) — venv, caches, runtime artifacts & credentials (ARCH §1)
+codie-reads/.venv/
+codie-reads/**/__pycache__/
+*.egg-info/
+*.db
+credentials.json
+codie-reads/media/
+codie-reads/tmp/
+codie-reads/logs/

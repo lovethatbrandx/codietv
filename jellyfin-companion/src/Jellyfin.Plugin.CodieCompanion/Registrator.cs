@@ -1,13 +1,16 @@
 using Codie.Companion.Capture;
 using Codie.Companion.Capture.Subtitles;
+using Codie.Companion.Core.Api;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Reactions;
+using Codie.Companion.Core.Status;
 using Codie.Companion.Reactions;
 using Jellyfin.Plugin.CodieCompanion.Adapters;
 using Jellyfin.Plugin.CodieCompanion.Api;
 using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
 using Jellyfin.Plugin.CodieCompanion.Playback;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Status;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
@@ -24,6 +27,15 @@ namespace Jellyfin.Plugin.CodieCompanion
     /// </summary>
     public sealed class Registrator : IPluginServiceRegistrator
     {
+        /// <summary>
+        /// Decision 7 (ratified, PLEX-ARCHITECTURE §3.2): the text-only TestReaction
+        /// diagnostic — the EXACT sentence the pre-extraction coordinator constant sent,
+        /// now injected into the shared coordinator because no host-branded string may
+        /// live in Core. The Plex host passes its own ratified wording instead.
+        /// </summary>
+        internal const string DiagnosticPrompt =
+            "Test message from your Jellyfin server: reply with one short sentence confirming you received this.";
+
         /// <summary>
         /// Registers the plugin's shared seams and services (WAVE3-SPEC §1). Every
         /// registration is a SINGLETON by design: one cadence policy, one status publisher,
@@ -97,7 +109,7 @@ namespace Jellyfin.Plugin.CodieCompanion
             serviceCollection.AddSingleton<IFrameExtractor>(provider => provider.GetRequiredService<FfmpegFrameExtractor>());
             serviceCollection.AddSingleton(provider =>
             {
-                PluginConfiguration cfg = provider.GetRequiredService<IConfigSource>().Current;
+                CodieSettings cfg = provider.GetRequiredService<IConfigSource>().Current;
                 string cacheDir = string.IsNullOrWhiteSpace(cfg.CacheDirOverride)
                     ? Path.Combine(CodieCompanionPlugin.Instance?.DataFolderPath ?? Path.GetTempPath(), "subtitle-cache")
                     : cfg.CacheDirOverride;
@@ -112,11 +124,37 @@ namespace Jellyfin.Plugin.CodieCompanion
             serviceCollection.AddSingleton<ISubtitleWindowProvider>(provider => provider.GetRequiredService<SubtitleWindowProvider>());
 
             // ---- playback pipeline (§1.4 / §2) ----
+            // The observer owns the Jellyfin→shared mapping (PLEX-ARCHITECTURE §2.5), so
+            // the resolver registration stays for the OBSERVER — the coordinator itself no
+            // longer takes one (§3.1).
             serviceCollection.AddSingleton<IMediaSourceResolver, JellyfinMediaSourceResolver>();
-            serviceCollection.AddSingleton<WatchCoordinator>();
+            // Built by hand: the shared coordinator requires the host's diagnostic prompt
+            // (§3.2) — MS.DI cannot inject a string.
+            serviceCollection.AddSingleton(provider => new WatchCoordinator(
+                provider.GetRequiredService<WatchLogRegistry>(),
+                provider.GetRequiredService<SessionStateSignal>(),
+                provider.GetRequiredService<IRuntimeStatusPublisher>(),
+                provider.GetRequiredService<IConfigSource>(),
+                provider.GetRequiredService<ISubtitleWindowProvider>(),
+                provider.GetRequiredService<IFrameExtractor>(),
+                provider.GetRequiredService<IReactionSink>(),
+                provider.GetRequiredService<IConversationContextFeed>(),
+                provider.GetRequiredService<IDeviceGate>(),
+                provider.GetRequiredService<ICadencePolicy>(),
+                DiagnosticPrompt,
+                provider.GetRequiredService<TurnLock>(),
+                provider.GetRequiredService<DeviceClientFactory>(),
+                provider.GetRequiredService<IClock>(),
+                provider.GetService<DevicePairingService>(),
+                provider.GetService<ILogger<WatchCoordinator>>()));
             serviceCollection.AddHostedService(provider => provider.GetRequiredService<WatchCoordinator>());
             serviceCollection.AddSingleton<PlaybackObserver>();
             serviceCollection.AddHostedService(provider => provider.GetRequiredService<PlaybackObserver>());
+
+            // ---- shared API services (§3.4: both hosts answer identically) ----
+            serviceCollection.AddSingleton<IOptionsCatalog, JellyfinOptionsCatalog>();
+            serviceCollection.AddSingleton<OptionsService>();
+            serviceCollection.AddSingleton<CompanionActions>();
 
             // ---- executor WS (§1.6 / §2e) ----
             serviceCollection.AddSingleton<ToolIntegrationHost>();

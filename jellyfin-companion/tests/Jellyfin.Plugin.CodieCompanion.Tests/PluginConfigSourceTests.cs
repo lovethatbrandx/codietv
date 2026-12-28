@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.CodieCompanion.Config;
+using Codie.Companion.Core.Config;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
 using Xunit;
@@ -18,7 +19,7 @@ public class PluginConfigSourceTests
         _ = new CodieCompanionPlugin(new FakeApplicationPaths(), new FakeXmlSerializer());
         var source = new PluginConfigSource();
 
-        PluginConfiguration config = source.Current;
+        CodieSettings config = source.Current;
 
         Assert.NotNull(config);
         Assert.Equal("permanent", config.AuthScope); // STRUCTURE §5 default
@@ -37,7 +38,7 @@ public class PluginConfigSourceTests
         // covers a host that refuses the write — the subscription contract is pinned either way.
         try
         {
-            source.Save(new PluginConfiguration { AuthScope = "session" });
+            source.Save(new CodieSettings { AuthScope = "session" });
         }
         catch (NotSupportedException)
         {

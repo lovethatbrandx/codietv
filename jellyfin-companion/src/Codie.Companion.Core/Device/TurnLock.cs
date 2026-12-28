@@ -1,7 +1,7 @@
 using Codie.Code27.Http;
 using Codie.Companion.Reactions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>
     /// Device-global FIFO turn lock (WAVE3-SPEC §2d / Q4): the CODE27 device runs ONE turn

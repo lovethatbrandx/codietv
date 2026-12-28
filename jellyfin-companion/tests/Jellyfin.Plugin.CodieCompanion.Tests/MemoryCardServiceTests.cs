@@ -1,7 +1,8 @@
 using System.Net;
 using Codie.Code27.Http;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Playback;
 using Codie.Companion.Reactions;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -31,7 +32,7 @@ public class MemoryCardServiceTests
     {
         var config = new FakeConfigSource
         {
-            Current = new PluginConfiguration
+            Current = new CodieSettings
             {
                 DeviceBaseUrl = "http://127.0.0.1:8081",
                 LocalSecret = "secret",
@@ -176,7 +177,7 @@ public class MemoryCardServiceTests
         // No slot/character responders: the canned default envelope resolves to no character.
         var config = new FakeConfigSource
         {
-            Current = new PluginConfiguration
+            Current = new CodieSettings
             {
                 DeviceBaseUrl = "http://127.0.0.1:8081",
                 LocalSecret = "secret",

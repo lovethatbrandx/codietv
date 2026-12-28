@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Jellyfin.Plugin.CodieCompanion.Api;
+using Codie.Companion.Core.Api;
 using Microsoft.AspNetCore.Mvc;
 using Xunit;
 
@@ -68,9 +69,11 @@ public class UserTypeDriftGuardTests
     public void GetOptions_BuildsUsersLibrariesLanguagesInThreeSeparateLeaves()
     {
         // FIX-1011 R2 convention: each list is built in its own private leaf method so a
-        // moved-member throw happens at the leaf's method load (catchable inside GetOptions'
-        // try) instead of at GetOptions' own load (which escapes every catch). This
-        // reflection check pins the convention; the fail-loud tests pin the wiring.
+        // moved-member throw happens at the leaf's method load (catchable inside
+        // OptionsService's try) instead of at the caller's own load (which escapes every
+        // catch). This reflection check pins the convention; the fail-loud tests pin the
+        // wiring. PLEX-ARCHITECTURE §2.3 moved the leaves OUT of the controller into
+        // JellyfinOptionsCatalog — the isolation convention follows them.
         Assert.Equal(typeof(IActionResult), typeof(CodieApiController).GetMethod(nameof(CodieApiController.GetOptions))!.ReturnType);
 
         Assert.Equal(typeof(List<IdNamePair>), Leaf("BuildUsers").ReturnType);
@@ -80,8 +83,8 @@ public class UserTypeDriftGuardTests
 
     private static MethodInfo Leaf(string name)
     {
-        MethodInfo? leaf = typeof(CodieApiController).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance);
-        Assert.True(leaf is not null, $"GetOptions must build its lists in a separate leaf method '{name}' (FIX-1011 JIT isolation)");
+        MethodInfo? leaf = typeof(JellyfinOptionsCatalog).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.True(leaf is not null, $"options leaf '{name}' must stay a separate private method on the catalog (FIX-1011 JIT isolation)");
         return leaf!;
     }
 }

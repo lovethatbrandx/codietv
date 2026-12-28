@@ -1,5 +1,5 @@
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Playback;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;

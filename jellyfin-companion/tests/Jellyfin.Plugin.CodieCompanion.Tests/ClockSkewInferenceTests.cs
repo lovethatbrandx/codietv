@@ -1,5 +1,5 @@
 using Codie.Code27.Http;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Status;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;

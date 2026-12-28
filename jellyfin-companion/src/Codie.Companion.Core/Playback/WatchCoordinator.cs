@@ -5,16 +5,15 @@ using Codie.Code27.Models;
 using Codie.Companion.Capture;
 using Codie.Companion.Capture.Subtitles;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Status;
-using MediaBrowser.Controller.Entities;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Reactions;
+using Codie.Companion.Core.Status;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Playback
+namespace Codie.Companion.Core.Playback
 {
     /// <summary>Per-session coordinator phase (WAVE3-SPEC §1.4 state machine).</summary>
     public enum SessionPhase
@@ -56,7 +55,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
         private readonly IDeviceGate _gate;
         private readonly ICadencePolicy _cadence;
         private readonly IClock _clock;
-        private readonly IMediaSourceResolver _resolver;
+        private readonly string _diagnosticPrompt;
         private readonly DevicePairingService? _pairing;
         private readonly DeviceClientFactory _clientFactory;
         private readonly TurnLock _turnLock;
@@ -68,6 +67,10 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
         private CancellationTokenSource? _lifetime;
         private Task? _loop;
 
+        /// <param name="diagnosticPrompt">The text-only TestReaction diagnostic (no-playback
+        /// path) — REQUIRED so no host-branded string lives in Core (PLEX-ARCHITECTURE §3.2).
+        /// The Jellyfin host passes its own exact sentence; the Plex host passes the
+        /// ratified Plex one. The engine path never uses it.</param>
         public WatchCoordinator(
             WatchLogRegistry registry,
             SessionStateSignal signal,
@@ -79,7 +82,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             IConversationContextFeed feed,
             IDeviceGate gate,
             ICadencePolicy cadence,
-            IMediaSourceResolver resolver,
+            string diagnosticPrompt,
             TurnLock turnLock,
             DeviceClientFactory clientFactory,
             IClock? clock = null,
@@ -96,7 +99,9 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             _feed = feed ?? throw new ArgumentNullException(nameof(feed));
             _gate = gate ?? throw new ArgumentNullException(nameof(gate));
             _cadence = cadence ?? throw new ArgumentNullException(nameof(cadence));
-            _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
+            _diagnosticPrompt = string.IsNullOrWhiteSpace(diagnosticPrompt)
+                ? throw new ArgumentException("diagnostic prompt is required", nameof(diagnosticPrompt))
+                : diagnosticPrompt;
             _turnLock = turnLock ?? throw new ArgumentNullException(nameof(turnLock));
             _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
             _clock = clock ?? SystemClock.Instance;
@@ -119,12 +124,14 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             /// disagree about what the session is).</summary>
             public IReadOnlyCollection<string> LibraryIds { get; set; } = Array.Empty<string>();
 
-            public BaseItem Item { get; set; } = null!;
+            /// <summary>Observer-computed item-type string ("Movies"/"Episodes"/…) — the
+            /// item-type gate's input at start AND on every tick recheck. Refreshed on a
+            /// same-session item change for the same reason <see cref="LibraryIds"/> is.</summary>
+            public string ItemType { get; set; } = string.Empty;
 
             public Codie.Companion.Reactions.MediaItemInfo ItemInfo { get; set; } = null!;
 
-            public string? MediaSourceId { get; set; }
-
+            /// <summary>Observer-resolved media source; null ⇒ frame-less (FrameUnavailable ⇒ silence).</summary>
             public MediaSourceRef? Source { get; set; }
 
             public TimeSpan Position { get; set; }
@@ -132,15 +139,24 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             public SessionPhase Phase { get; set; } = SessionPhase.Idle;
         }
 
-        /* ---------------- playback events (from PlaybackObserver) ---------------- */
+        /* ---------------- playback events (from the host observer) ---------------- */
 
+        /// <summary>
+        /// The ONE shared observer contract (PLEX-ARCHITECTURE §3.1): the host observer
+        /// maps its native playback event onto these values BEFORE the call — item identity
+        /// (<paramref name="item"/>), item type (<paramref name="itemType"/>), the captured
+        /// library set, and the ALREADY-RESOLVED media source (<paramref name="source"/>).
+        /// A null source never drops the session: reactions skip frame capture (silence),
+        /// the feed and the watch-log keep ticking.
+        /// </summary>
         public void OnPlaybackStart(
-            BaseItem item,
+            Codie.Companion.Reactions.MediaItemInfo item,
+            string itemType,
             IReadOnlyCollection<string>? libraryIds,
             string sessionId,
             string userId,
             string? userName,
-            string? mediaSourceId,
+            MediaSourceRef? source,
             TimeSpan position)
         {
             ArgumentNullException.ThrowIfNull(item);
@@ -151,7 +167,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
 
             OptionSnapshot snapshot = Snapshot();
             if (!snapshot.Filter_.UserMatches(userId)
-                || !snapshot.Filter_.ItemTypeMatches(ItemTypeName(item))
+                || !snapshot.Filter_.ItemTypeMatches(itemType)
                 || !snapshot.Filter_.LibraryMatches(libraryIds))
             {
                 // Not an enabled user / library / item type — this session is invisible
@@ -165,7 +181,6 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             }
 
             DateTimeOffset now = _clock.UtcNow;
-            var mediaItem = JellyfinMediaSourceResolver.ToMediaItem(item);
             Track track;
             bool firstBegin;
             lock (_sync)
@@ -181,10 +196,9 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                     _tracks[sessionId] = track;
                 }
 
-                track.Item = item;
-                track.ItemInfo = mediaItem;
-                track.MediaSourceId = mediaSourceId;
-                track.Source = _resolver.Resolve(item, mediaSourceId);
+                track.ItemType = itemType;
+                track.ItemInfo = item;
+                track.Source = source;
                 track.Position = position;
                 // Defensive copy (the track outlives the event's capture list), REFRESHED
                 // on every start: after a same-session item change the per-tick recheck
@@ -199,7 +213,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 SessionId = sessionId,
                 UserId = userId,
                 UserName = userName,
-                Item = mediaItem,
+                Item = item,
             }, now);
 
             if (firstBegin)
@@ -208,7 +222,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 // not after the first ambient reaction (F19).
                 _nextFeedAtUtc = now;
                 _signal.Publish(new SessionStateEvent(
-                    SessionActivity.Started, sessionId, userId, userName, mediaItem, position));
+                    SessionActivity.Started, sessionId, userId, userName, item, position));
                 PrewarmSubtitles(track);
             }
         }
@@ -378,7 +392,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             // sight ≠ speech) — only the reaction path stops.
             OptionSnapshot snapshot = Snapshot();
             if (!snapshot.Filter_.UserMatches(track.UserId)
-                || !snapshot.Filter_.ItemTypeMatches(ItemTypeName(track.Item))
+                || !snapshot.Filter_.ItemTypeMatches(track.ItemType)
                 || !snapshot.Filter_.LibraryMatches(track.LibraryIds)
                 || !snapshot.Filter_.ScheduleMatches(now))
             {
@@ -414,7 +428,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                             .ConfigureAwait(false);
                         // Q18 boundary conversion (§0b) — only Ok becomes dialog; failures are
                         // frame-only with a logged warning (ReactionSinkImpl.ToDialogWindow).
-                        window = ReactionSinkImpl.ToDialogWindow(raw, new JellyfinCaptureLoggerAdapter(_log));
+                        window = ReactionSinkImpl.ToDialogWindow(raw, new CaptureLoggerAdapter(_log));
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -650,7 +664,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
         /// </summary>
         public async Task<TestVerdict> StartTestReactionAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             if (!cfg.IsPaired || string.IsNullOrWhiteSpace(cfg.DeviceBaseUrl))
             {
                 return new TestVerdict(false, "other");
@@ -694,7 +708,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                     SubtitleWindow raw = await _subtitles
                         .GetWindowAsync(track.Source, track.Position, snapshot.Subtitles, cancellationToken)
                         .ConfigureAwait(false);
-                    window = ReactionSinkImpl.ToDialogWindow(raw, new JellyfinCaptureLoggerAdapter(_log));
+                    window = ReactionSinkImpl.ToDialogWindow(raw, new CaptureLoggerAdapter(_log));
                 }
 
                 IWatchLog? log = _registry.GetReactionOwnerLog(now);
@@ -817,7 +831,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 {
                     RequestId = Guid.NewGuid(),
                     Slot = slot.SlotNumber,
-                    Input = new TextChatInput(TextDiagnosticPrompt),
+                    Input = new TextChatInput(_diagnosticPrompt),
                     Output = SpeechOutput.Device,
                     Interrupt = snapshot.Engine.DiagnosticInterrupt,
                     Retention = snapshot.Engine.DiagnosticRetention switch
@@ -856,9 +870,6 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 _status.ReportLastTest(new LastTestStatusInfo(_clock.UtcNow, "failed", null, "other"));
             }
         }
-
-        private const string TextDiagnosticPrompt =
-            "Test message from your Jellyfin server: reply with one short sentence confirming you received this.";
 
         private static readonly TimeSpan Code27TurnTimeout = TimeSpan.FromMilliseconds(180_000);
 
@@ -927,13 +938,6 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
 
         private OptionSnapshot Snapshot()
             => OptionSnapshot.From(_config.Current, _pairing?.LastAiLanguage ?? "en");
-
-        private static string ItemTypeName(BaseItem item) => item.GetBaseItemKind() switch
-        {
-            Jellyfin.Data.Enums.BaseItemKind.Movie => "Movies",
-            Jellyfin.Data.Enums.BaseItemKind.Episode => "Episodes",
-            _ => item.GetBaseItemKind().ToString(),
-        };
 
         private static string NowPlayingLine(Track track)
         {
@@ -1042,12 +1046,12 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
             }
         }
 
-        /// <summary>Capture's ICaptureLogger seam over the plugin's ILogger (§3 adapters).</summary>
-        private sealed class JellyfinCaptureLoggerAdapter : ICaptureLogger
+        /// <summary>Capture's ICaptureLogger seam over the host's ILogger (§3 adapters).</summary>
+        private sealed class CaptureLoggerAdapter : ICaptureLogger
         {
             private readonly ILogger _log;
 
-            public JellyfinCaptureLoggerAdapter(ILogger log) => _log = log;
+            public CaptureLoggerAdapter(ILogger log) => _log = log;
 
             public void Warn(string message) => _log.LogWarning("{Message}", message);
         }

@@ -1,7 +1,7 @@
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Playback;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -17,7 +17,7 @@ public class ToolIntegrationHostTests
 {
     private static readonly TimeSpan TestGrace = TimeSpan.FromMilliseconds(150);
 
-    private static (CoordinatorWorld World, ToolIntegrationHost Host) Build(Action<PluginConfiguration>? configure = null)
+    private static (CoordinatorWorld World, ToolIntegrationHost Host) Build(Action<CodieSettings>? configure = null)
     {
         var world = new CoordinatorWorld(paired: true, configure: cfg =>
         {

@@ -1,6 +1,7 @@
 using Codie.Companion.Capture.Subtitles;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Config;
 using MediaBrowser.Controller.Entities.TV;
 using Xunit;
 
@@ -15,7 +16,7 @@ public class WatchCoordinatorTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 24, 12, 0, 0, TimeSpan.Zero);
 
-    private static CoordinatorWorld FastCadenceWorld(Action<PluginConfiguration>? configure = null)
+    private static CoordinatorWorld FastCadenceWorld(Action<CodieSettings>? configure = null)
     {
         var world = new CoordinatorWorld(cfg =>
         {

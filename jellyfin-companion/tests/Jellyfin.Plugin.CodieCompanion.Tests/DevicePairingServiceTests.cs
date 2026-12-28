@@ -1,7 +1,7 @@
 using System.Net;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Status;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -49,7 +49,7 @@ public class DevicePairingServiceTests
         {
             Config = new FakeConfigSource
             {
-                Current = new PluginConfiguration
+                Current = new CodieSettings
                 {
                     DeviceBaseUrl = "http://127.0.0.1:8081",
                     LocalSecret = "secret",

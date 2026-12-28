@@ -1,6 +1,6 @@
 using Codie.Companion.Capture;
-using Jellyfin.Plugin.CodieCompanion.Api;
-using Jellyfin.Plugin.CodieCompanion.Config;
+using Codie.Companion.Core.Api;
+using Codie.Companion.Core.Config;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -157,7 +157,7 @@ public class OptionsAndFilterTests
     [InlineData(-42, 1)]
     public void FrameMaxWidth_IsClampedToTheDeviceCap_AtTheConfigBoundary(int configured, int expected)
     {
-        var snapshot = OptionSnapshot.From(new PluginConfiguration { FrameMaxWidth = configured }, "en");
+        var snapshot = OptionSnapshot.From(new CodieSettings { FrameMaxWidth = configured }, "en");
 
         Assert.Equal(expected, snapshot.Frame.FrameMaxWidth);
     }

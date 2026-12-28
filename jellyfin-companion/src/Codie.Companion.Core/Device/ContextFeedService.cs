@@ -1,10 +1,10 @@
 using Codie.Companion.Capture;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Playback;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>
     /// Conversation-context feed seam (STRUCTURE §3.5 / F19): the cadence loop hands over

@@ -41,6 +41,7 @@
     <ProjectReference Include="..\Codie.Code27\Codie.Code27.csproj" />
     <ProjectReference Include="..\Codie.Companion.Capture\Codie.Companion.Capture.csproj" />
     <ProjectReference Include="..\Codie.Companion.Reactions\Codie.Companion.Reactions.csproj" />
+    <ProjectReference Include="..\Codie.Companion.Core\Codie.Companion.Core.csproj" />
   </ItemGroup>
 
   <!-- Tests cover the FIX-1011 probe and JIT-isolation leaves (same pattern as every

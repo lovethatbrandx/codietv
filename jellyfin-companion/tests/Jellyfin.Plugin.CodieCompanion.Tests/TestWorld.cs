@@ -3,11 +3,12 @@ using System.Text;
 using Codie.Companion.Capture;
 using Codie.Companion.Capture.Subtitles;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
 using Jellyfin.Plugin.CodieCompanion.Playback;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Reactions;
+using Codie.Companion.Core.Status;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
@@ -20,11 +21,11 @@ namespace Jellyfin.Plugin.CodieCompanion.Tests;
 /// <summary>Mutable IConfigSource double: tests flip fields and raise Changed directly.</summary>
 internal sealed class FakeConfigSource : IConfigSource
 {
-    public PluginConfiguration Current { get; set; } = new();
+    public CodieSettings Current { get; set; } = new();
 
     public int SaveCount { get; private set; }
 
-    public void Save(PluginConfiguration configuration)
+    public void Save(CodieSettings configuration)
     {
         SaveCount++;
         Current = configuration;
@@ -136,6 +137,10 @@ internal sealed class FakeSubtitleProvider : ISubtitleWindowProvider
 {
     public int QueryCount { get; private set; }
 
+    /// <summary>The source of the most recent query — pins that a same-session restart
+    /// REFRESHED the track's source (§3.1 signature contract).</summary>
+    public MediaSourceRef? LastQueriedSource { get; private set; }
+
     /// <summary>Default: NoSubtitleFound → Q18 maps it to frame-only (null).</summary>
     public SubtitleWindow Window { get; set; } = SubtitleWindow.None;
 
@@ -144,6 +149,7 @@ internal sealed class FakeSubtitleProvider : ISubtitleWindowProvider
     public Task<SubtitleWindow> GetWindowAsync(MediaSourceRef source, TimeSpan position, SubtitleWindowOptions options, CancellationToken cancellationToken)
     {
         QueryCount++;
+        LastQueriedSource = source;
         if (ThrowOnQuery is not null)
         {
             throw ThrowOnQuery;
@@ -214,7 +220,8 @@ internal sealed class FakeGate : IDeviceGate
     }
 }
 
-/// <summary>Resolver double with a preset MediaSourceRef.</summary>
+/// <summary>Resolver double with a preset MediaSourceRef. Injected into the OBSERVER
+/// (PLEX-ARCHITECTURE §3.1): the coordinator takes the resolved source directly.</summary>
 internal sealed class FakeResolver : IMediaSourceResolver
 {
     public MediaSourceRef? Source { get; set; } = new()
@@ -226,9 +233,18 @@ internal sealed class FakeResolver : IMediaSourceResolver
 
     public int ResolveCount { get; private set; }
 
+    /// <summary>When set, Resolve throws — the observer must degrade to a null source,
+    /// never drop the session (§3.1 failure rule).</summary>
+    public bool ThrowOnResolve { get; set; }
+
     public MediaSourceRef? Resolve(MediaBrowser.Controller.Entities.BaseItem item, string? mediaSourceId)
     {
         ResolveCount++;
+        if (ThrowOnResolve)
+        {
+            throw new InvalidOperationException("canned resolver failure");
+        }
+
         return Source;
     }
 }
@@ -342,11 +358,11 @@ internal sealed class FakeLibraryParenting : IDisposable
 /// </summary>
 internal sealed class CoordinatorWorld : IDisposable
 {
-    public CoordinatorWorld(Action<PluginConfiguration>? configure = null, bool paired = false)
+    public CoordinatorWorld(Action<CodieSettings>? configure = null, bool paired = false)
     {
         Config = new FakeConfigSource
         {
-            Current = new PluginConfiguration
+            Current = new CodieSettings
             {
                 DeviceBaseUrl = paired ? "http://127.0.0.1:8081" : string.Empty,
                 LocalSecret = paired ? "secret" : string.Empty,
@@ -387,7 +403,10 @@ internal sealed class CoordinatorWorld : IDisposable
             Feed,
             Gate,
             Cadence,
-            Resolver,
+            // §3.2: the shared coordinator requires the host's diagnostic prompt — tests
+            // pass the REAL plugin constant (Registrator.DiagnosticPrompt), so a text-only
+            // TestReaction wire pin also pins the exact Jellyfin sentence.
+            Registrator.DiagnosticPrompt,
             Lock,
             Factory,
             Clock);
@@ -445,13 +464,28 @@ internal sealed class CoordinatorWorld : IDisposable
         MediaBrowser.Controller.Entities.BaseItem? item = null,
         string userId = "user-1",
         string? userName = "Alex")
+        // The observer's mapping layer in miniature (§3.1): BaseItem → MediaItemInfo +
+        // item-type string + pre-resolved source. The FakeResolver returns its preset
+        // Source — exactly what the old in-coordinator resolve produced.
+        => StartSessionResolved(sessionId, position, libraryIds, item ?? Movie(), userId, userName, Resolver.Source);
+
+    /// <summary>The §3.1 coordinator contract directly: caller-built item, type and source.</summary>
+    public void StartSessionResolved(
+        string sessionId,
+        TimeSpan position,
+        IReadOnlyCollection<string> libraryIds,
+        MediaBrowser.Controller.Entities.BaseItem item,
+        string userId,
+        string? userName,
+        Codie.Companion.Capture.MediaSourceRef? source)
         => Coordinator.OnPlaybackStart(
-            item ?? Movie(),
+            JellyfinMediaSourceResolver.ToMediaItem(item),
+            PlaybackObserver.ItemTypeName(item),
             libraryIds,
             sessionId,
             userId,
             userName,
-            mediaSourceId: "source-1",
+            source,
             position);
 
     /// <summary>Poll until the predicate holds (background diagnostic flows) — bounded, no real time waits beyond it.</summary>

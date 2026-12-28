@@ -1,9 +1,9 @@
 using Codie.Code27;
 using Codie.Code27.Clients;
 using Codie.Code27.Http;
-using Jellyfin.Plugin.CodieCompanion.Config;
+using Codie.Companion.Core.Config;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>
     /// One device's client set, built from one configuration state. All members share the
@@ -74,7 +74,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// </summary>
         public DeviceClientSet Get()
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             string key = string.Join('|', cfg.DeviceBaseUrl, cfg.LocalSecret, cfg.UserId, cfg.LocalSessionId, cfg.AuthScope);
             lock (_sync)
             {
@@ -130,7 +130,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         }
 
         /// <summary>Builds a standalone set for a configuration state (also used by OnUninstalling, which has no DI).</summary>
-        public static DeviceClientSet Build(PluginConfiguration cfg, HttpMessageHandler? handler = null)
+        public static DeviceClientSet Build(CodieSettings cfg, HttpMessageHandler? handler = null)
         {
             string baseUrl = (cfg.DeviceBaseUrl ?? string.Empty).Trim().TrimEnd('/');
             if (baseUrl.Length == 0)

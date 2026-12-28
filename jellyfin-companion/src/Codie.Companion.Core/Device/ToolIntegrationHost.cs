@@ -2,15 +2,15 @@ using Codie.Code27.Clients;
 using Codie.Code27.Http;
 using Codie.Code27.Models;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Playback;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Reactions;
+using Codie.Companion.Core.Status;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>
     /// Executor-WS lifecycle (STRUCTURE §3.4 / Q14 / WAVE3-SPEC §2e): catalog registration
@@ -165,7 +165,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
 
         private void OnConfigurationChanged(object? sender, EventArgs e)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             if (!cfg.IsPaired || !cfg.ToolIntegrationEnabled)
             {
                 CancelGrace();
@@ -229,7 +229,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
 
         private void EvaluateCycle()
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             if (!cfg.IsPaired || !cfg.ToolIntegrationEnabled)
             {
                 StopCycle();
@@ -250,7 +250,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
 
         /* ---------------- the connection cycle ---------------- */
 
-        private void StartCycle(PluginConfiguration cfg)
+        private void StartCycle(CodieSettings cfg)
         {
             string integrationId = string.IsNullOrWhiteSpace(cfg.IntegrationId)
                 ? Guid.NewGuid().ToString().ToLowerInvariant()
@@ -384,7 +384,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
                         ReportExecutorStatus();
                         if (restart)
                         {
-                            PluginConfiguration current = _config.Current;
+                            CodieSettings current = _config.Current;
                             if (current.IsPaired && current.ToolIntegrationEnabled)
                             {
                                 await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None).ConfigureAwait(false);
@@ -603,7 +603,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// <summary>Startup + config-save catalog reconciliation (F20 / Q15): verify, PUT only on drift.</summary>
         private async Task ReconcileAsync(CancellationToken cancellationToken)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             if (!cfg.IsPaired || !cfg.ToolIntegrationEnabled || string.IsNullOrWhiteSpace(cfg.IntegrationId))
             {
                 return;
@@ -639,7 +639,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
 
         private void ReportExecutorStatus()
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             // Zero enabled tools idles the executor as "disabled", not "disconnected":
             // no cycle can run (an empty catalog is illegal device-side), so a red
             // "disconnected" row with no error to explain it would be a lie.
@@ -656,7 +656,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             }
         }
 
-        private static string CatalogFingerprint(PluginConfiguration cfg)
+        private static string CatalogFingerprint(CodieSettings cfg)
             => string.Join('|', cfg.ToolIntegrationEnabled, string.Join(',', cfg.EnabledTools ?? Array.Empty<string>()));
 
         public void Dispose()

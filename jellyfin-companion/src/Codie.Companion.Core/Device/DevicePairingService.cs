@@ -2,12 +2,12 @@ using Codie.Code27;
 using Codie.Code27.Clients;
 using Codie.Code27.Http;
 using Codie.Code27.Models;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Status;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>Pairing action outcome: success, or one §11 <c>errCode</c> (never errKind).</summary>
     public sealed record PairResult(bool Ok, string? ErrCode)
@@ -70,7 +70,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// <summary>Recompute the pairing/reachability/gate slice of Status (called from GET /Status).</summary>
         public async Task RefreshStatusAsync(CancellationToken cancellationToken)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             _status.ReportReconnectPolicy(string.IsNullOrWhiteSpace(cfg.ReconnectPolicy) ? "forever" : cfg.ReconnectPolicy);
 
             if (!cfg.IsPaired)
@@ -82,7 +82,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             await ProbePairedAsync(cfg, cancellationToken).ConfigureAwait(false);
         }
 
-        private async Task ProbeUnpairedAsync(PluginConfiguration cfg, CancellationToken cancellationToken)
+        private async Task ProbeUnpairedAsync(CodieSettings cfg, CancellationToken cancellationToken)
         {
             DeviceStatusInfo device = Describe(cfg);
             if (string.IsNullOrWhiteSpace(cfg.DeviceBaseUrl))
@@ -125,7 +125,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             }
         }
 
-        private async Task ProbePairedAsync(PluginConfiguration cfg, CancellationToken cancellationToken)
+        private async Task ProbePairedAsync(CodieSettings cfg, CancellationToken cancellationToken)
         {
             DeviceStatusInfo device = Describe(cfg);
             try
@@ -185,7 +185,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// <summary>POST /Pair/Begin — bootstrap + pair/request; stores the pending challenge.</summary>
         public async Task<PairResult> BeginAsync(string? baseUrl, CancellationToken cancellationToken)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             string? url = FirstNonEmpty(baseUrl, cfg.DeviceBaseUrl)?.Trim().TrimEnd('/');
             if (string.IsNullOrEmpty(url))
             {
@@ -272,7 +272,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
 
             // Credentials are minted: persist first (the pair succeeded — the gate below can
             // hold pairing without losing the credential), then enforce the F18 floor.
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             cfg.LocalSecret = credentials.LocalSecret;
             cfg.UserId = credentials.UserId;
             cfg.LocalSessionId = credentials.LocalSessionId ?? string.Empty;
@@ -363,7 +363,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// </summary>
         public async Task<PairResult> UnpairAsync(CancellationToken cancellationToken)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             if (cfg.IsPaired)
             {
                 try
@@ -418,7 +418,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
         /// </summary>
         private ChallengeScope OpenChallengeScope(string url)
         {
-            PluginConfiguration cfg = _config.Current;
+            CodieSettings cfg = _config.Current;
             string configured = (cfg.DeviceBaseUrl ?? string.Empty).Trim().TrimEnd('/');
             if (string.Equals(configured, url, StringComparison.OrdinalIgnoreCase))
             {
@@ -622,7 +622,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             }
         }
 
-        private static DeviceStatusInfo Describe(PluginConfiguration cfg) => new(
+        private static DeviceStatusInfo Describe(CodieSettings cfg) => new(
             Name: "Codie",
             BaseUrl: cfg.DeviceBaseUrl ?? string.Empty,
             UserId: string.IsNullOrEmpty(cfg.UserId) ? null : cfg.UserId,
@@ -677,7 +677,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             }
         }
 
-        private void ApplyUnreachable(PluginConfiguration cfg, DeviceStatusInfo device)
+        private void ApplyUnreachable(CodieSettings cfg, DeviceStatusInfo device)
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
             lock (_sync)
@@ -696,7 +696,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             ReportReconnectGaveUp(cfg);
         }
 
-        private void ReportReconnectGaveUp(PluginConfiguration cfg)
+        private void ReportReconnectGaveUp(CodieSettings cfg)
         {
             bool gaveUp = false;
             if (string.Equals(cfg.ReconnectPolicy, "bounded", StringComparison.OrdinalIgnoreCase))

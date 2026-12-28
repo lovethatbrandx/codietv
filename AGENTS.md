@@ -82,6 +82,7 @@ them.
   installs upgrade in place). Full tail run (review caught a runbook pointing at the stale pre-rename
   zip — deleted; slop caught three "Codie Companion" H1 ducks; cleaner swept; Big Head SHIP with
   DLL byte-scan + meta.json verification). Everything below shipped earlier the same day.
+  **Announcement posts published 2026-12-01 (Discord + website, the community is now watching).**
 - **Shipped 2026-11-29 (BUG-1129 wave, 2 lanes + 1 bounce each):** — **LIVE ACCEPTANCE PASSED same
   day**: Codie comments on live TV playback (real tree, real gate, real hardware). (1) **Library-gate capture fix** —
   capture was `GetTopParent()?.Id`, which is NULL on every real Jellyfin tree (CollectionFolder under

@@ -1,12 +1,12 @@
 using System.Text.Json;
 using Codie.Code27.Models;
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Reactions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Device
+namespace Codie.Companion.Core.Device
 {
     /// <summary>
     /// The three recall tools (STRUCTURE §3.4): text JSON results only — handlers never
@@ -254,7 +254,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Device
             return filter.Filter(new DialogWindow(new[] { line })).Allowed;
         }
 
-        private static FilterOptions FilterFromConfig(PluginConfiguration cfg) => new()
+        private static FilterOptions FilterFromConfig(CodieSettings cfg) => new()
         {
             BlockedWords = string.IsNullOrWhiteSpace(cfg.BlockedWords)
                 ? Array.Empty<string>()

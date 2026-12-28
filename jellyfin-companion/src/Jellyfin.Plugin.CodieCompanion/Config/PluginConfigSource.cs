@@ -1,30 +1,16 @@
+using Codie.Companion.Core.Config;
+
 namespace Jellyfin.Plugin.CodieCompanion.Config
 {
-    /// <summary>
-    /// Configuration access seam (WAVE3-SPEC §2f): services read the CURRENT configuration
-    /// through this instead of caching it, so a Dashboard save is picked up on the next
-    /// tick / next connection cycle. <see cref="Changed"/> mirrors Jellyfin's
-    /// <c>ConfigurationChanged</c> event (PLATFORM-NOTES §2/§10).
-    /// </summary>
-    public interface IConfigSource
-    {
-        /// <summary>Current configuration snapshot — never null; defaults when no plugin instance exists (tests).</summary>
-        PluginConfiguration Current { get; }
-
-        /// <summary>Persist a new configuration (fires ConfigurationChanged, which raises <see cref="Changed"/>).</summary>
-        void Save(PluginConfiguration configuration);
-
-        /// <summary>Raised after a configuration change is persisted.</summary>
-        event EventHandler? Changed;
-    }
-
     /// <summary>
     /// Production <see cref="IConfigSource"/> over the live plugin instance.
     /// <c>BasePlugin&lt;T&gt;</c> is constructed by Jellyfin's PluginManager with no DI
     /// (PLATFORM-NOTES §1), so the instance is reached through
     /// <see cref="CodieCompanionPlugin.Instance"/> — the standard plugin-side pattern.
     /// The <c>ConfigurationChanged</c> subscription is established once, the first time
-    /// the plugin instance is materialized.
+    /// the plugin instance is materialized. Reads and writes go through the wrapper's
+    /// <see cref="PluginConfiguration.Settings"/> bridge so the shared schema is the one
+    /// source of truth on both hosts (PLEX-ARCHITECTURE §3.3).
     /// </summary>
     public sealed class PluginConfigSource : IConfigSource
     {
@@ -33,28 +19,28 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
 
         public event EventHandler? Changed;
 
-        public PluginConfiguration Current
+        public CodieSettings Current
         {
             get
             {
                 CodieCompanionPlugin? plugin = CodieCompanionPlugin.Instance;
                 if (plugin is null)
                 {
-                    return new PluginConfiguration();
+                    return new CodieSettings();
                 }
 
                 Attach(plugin);
-                return plugin.Configuration;
+                return plugin.Configuration.Settings;
             }
         }
 
-        public void Save(PluginConfiguration configuration)
+        public void Save(CodieSettings configuration)
         {
             ArgumentNullException.ThrowIfNull(configuration);
             CodieCompanionPlugin? plugin = CodieCompanionPlugin.Instance
                 ?? throw new InvalidOperationException("no plugin instance — configuration cannot be saved");
             Attach(plugin);
-            plugin.UpdateConfiguration(configuration);
+            plugin.UpdateConfiguration(new PluginConfiguration { Settings = configuration });
         }
 
         private void Attach(CodieCompanionPlugin plugin)

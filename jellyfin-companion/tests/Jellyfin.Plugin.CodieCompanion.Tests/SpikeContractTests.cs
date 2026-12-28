@@ -121,4 +121,38 @@ public partial class SpikeContractTests
         Assert.Equal(CodieCompanionPlugin.EmbeddedConfigPagePath, page.EmbeddedResourcePath);
         Assert.Equal(plugin.Name, page.Name);
     }
+
+    /// <summary>
+    /// PLEX-ARCHITECTURE §1: the shared core carries NO PluginGuid and no GUID copy —
+    /// a copy here would be a sixth drift site the five-copy pin above cannot see.
+    /// (The PlexHost project gets the same pin when it lands, piece B.)
+    /// </summary>
+    [Fact]
+    public void CoreProject_NeverCarriesThePluginGuid()
+    {
+        string guid = CodieCompanionPlugin.PluginGuid.ToString();
+        string coreDir = Path.Combine(RepoRoot.Value, "src", "Codie.Companion.Core");
+        Assert.True(
+            Directory.Exists(coreDir),
+            "src\\Codie.Companion.Core missing — the shared extraction (PLEX-ARCHITECTURE §2.1) has not run");
+
+        var offenders = new List<string>();
+        foreach (string file in Directory.EnumerateFiles(coreDir, "*", SearchOption.AllDirectories))
+        {
+            string normalized = file.Replace('\\', '/');
+            if (normalized.Contains("/bin/") || normalized.Contains("/obj/", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (File.ReadAllText(file).Contains(guid, StringComparison.OrdinalIgnoreCase))
+            {
+                offenders.Add(Path.GetRelativePath(coreDir, file));
+            }
+        }
+
+        Assert.True(
+            offenders.Count == 0,
+            $"Codie.Companion.Core must never contain the plugin GUID string (found in: {string.Join(", ", offenders)})");
+    }
 }

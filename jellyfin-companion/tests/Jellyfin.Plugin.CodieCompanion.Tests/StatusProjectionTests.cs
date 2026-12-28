@@ -1,6 +1,6 @@
 using System.Text.Json;
-using Jellyfin.Plugin.CodieCompanion.Api;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Api;
+using Codie.Companion.Core.Status;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;

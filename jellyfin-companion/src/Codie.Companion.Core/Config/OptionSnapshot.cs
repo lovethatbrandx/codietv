@@ -2,7 +2,7 @@ using Codie.Companion.Capture;
 using Codie.Companion.Capture.Subtitles;
 using Codie.Companion.Reactions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Config
+namespace Codie.Companion.Core.Config
 {
     /// <summary>
     /// Config → runtime options mapping (WAVE3-SPEC §2f / §3 "options mapping incl. §5
@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
     /// </summary>
     public sealed record OptionSnapshot
     {
-        public required PluginConfiguration Config { get; init; }
+        public required CodieSettings Config { get; init; }
 
         public required FilterOptions Filter { get; init; }
 
@@ -36,7 +36,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
 
         public required WatchFilter Filter_ { get; init; }
 
-        public static OptionSnapshot From(PluginConfiguration config, string defaultLocale)
+        public static OptionSnapshot From(CodieSettings config, string defaultLocale)
         {
             ArgumentNullException.ThrowIfNull(config);
             string locale = string.IsNullOrWhiteSpace(config.CommentLanguage) || config.CommentLanguage == "auto"
@@ -247,11 +247,11 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
     public sealed class ConfigCadencePolicy : ICadencePolicy
     {
         private readonly object _sync = new();
-        private readonly Func<PluginConfiguration> _config;
+        private readonly Func<CodieSettings> _config;
         private CadencePolicy? _inner;
         private string? _fingerprint;
 
-        public ConfigCadencePolicy(Func<PluginConfiguration> config)
+        public ConfigCadencePolicy(Func<CodieSettings> config)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
             // Config is read LAZILY (first Evaluate/RecordAttempt): registration must not
@@ -275,7 +275,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
         {
             lock (_sync)
             {
-                PluginConfiguration config = _config();
+                CodieSettings config = _config();
                 string fingerprint = Fingerprint(config);
                 if (_inner is null || !string.Equals(fingerprint, _fingerprint, StringComparison.Ordinal))
                 {
@@ -287,11 +287,11 @@ namespace Jellyfin.Plugin.CodieCompanion.Config
             }
         }
 
-        private static string Fingerprint(PluginConfiguration c)
+        private static string Fingerprint(CodieSettings c)
             => string.Join('|', c.AmbientIntervalSeconds, c.AmbientJitterSeconds, c.MaxReactionsPerHour,
                 c.SkipWhenDialogRecent, c.DialogQuietWindowSeconds);
 
-        private static CadenceOptions ToOptions(PluginConfiguration c) => new()
+        private static CadenceOptions ToOptions(CodieSettings c) => new()
         {
             Interval = TimeSpan.FromSeconds(Math.Max(1, c.AmbientIntervalSeconds)),
             Jitter = TimeSpan.FromSeconds(Math.Max(0, c.AmbientJitterSeconds)),

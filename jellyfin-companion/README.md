@@ -59,6 +59,7 @@ folder (`python -m http.server 8741`). Full run instructions, the state tour, an
 | What must the product do? | [`../STRUCTURE.md`](../STRUCTURE.md) — requirements (F-items), open questions (Q-table), layout |
 | What must Wave 3 build, and how? | [`docs/WAVE3-SPEC.md`](docs/WAVE3-SPEC.md) — the settled build contract (status-code convention, Q18, pinned concurrency edges) |
 | How do I pack and install the plugin? | [`docs/WAVE3-SPIKE.md`](docs/WAVE3-SPIKE.md) — day-0 runbook: `pack.ps1` → install → pair → first reaction |
+| How do I run the CodieTV Plex host? | [`docs/PLEX-GUIDE.md`](docs/PLEX-GUIDE.md) — install, config file, config page, pairing, known limitations |
 | How does the config page behave? | [`docs/CONFIG-UI-SPEC.md`](docs/CONFIG-UI-SPEC.md) — states, copy table (§8), page↔server contract (§11) |
 | How do I talk to a real device? | [`docs/BRINGUP.md`](docs/BRINGUP.md) — harness commands, exit codes, Q1/Q2 verdicts |
 | Jellyfin 10.10 integration facts? | [`docs/PLATFORM-NOTES.md`](docs/PLATFORM-NOTES.md) — verified against Jellyfin `release-10.10.z` |

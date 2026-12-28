@@ -1,4 +1,5 @@
 using System.Reflection;
+using Codie.Companion.Core.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -16,7 +17,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Api
     // header-only — no cookies), and the assets are static UI code containing no secrets — the
     // same bytes are already embedded in the authenticated config page.
     [AllowAnonymous]
-    [Route(CodieUiAssets.RoutePrefix)]
+    [Route(UiAssets.RoutePrefix)]
     public class CodieUiAssetsController : ControllerBase
     {
         private static readonly Assembly PluginAssembly = typeof(CodieUiAssetsController).Assembly;
@@ -25,7 +26,7 @@ namespace Jellyfin.Plugin.CodieCompanion.Api
         [HttpGet("{name}")]
         public IActionResult Get(string? name)
         {
-            if (name is null || !CodieUiAssets.ContentTypes.TryGetValue(name, out string? contentType))
+            if (name is null || !UiAssets.ContentTypes.TryGetValue(name, out string? contentType))
             {
                 return NotFound();
             }

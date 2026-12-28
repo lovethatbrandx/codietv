@@ -1,7 +1,7 @@
 using System.Text.Json.Serialization;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Status;
 
-namespace Jellyfin.Plugin.CodieCompanion.Api
+namespace Codie.Companion.Core.Api
 {
     // Wire DTOs for the §11 page ↔ server contract. Every property pins its camelCase
     // JSON name: Jellyfin MVC serializes responses with PropertyNamingPolicy = null

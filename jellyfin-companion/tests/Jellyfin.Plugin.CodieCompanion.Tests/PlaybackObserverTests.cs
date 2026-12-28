@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Playback;
 using Jellyfin.Data.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -38,7 +39,7 @@ public class PlaybackObserverTests
     {
         var world = new CoordinatorWorld();
         var sessions = Substitute.For<ISessionManager>();
-        var observer = new PlaybackObserver(sessions, libraries, world.Coordinator);
+        var observer = new PlaybackObserver(sessions, libraries, world.Resolver, world.Coordinator);
         return (world, sessions, observer);
     }
 
@@ -107,6 +108,32 @@ public class PlaybackObserverTests
             sessions.PlaybackStart += Raise.EventWith(new object(), Args("play-3", paused: false, 0, folderId));
 
             Assert.Null(world.Coordinator.GetPhase("play-3")); // filtered out — Codie watches nothing
+        }
+    }
+
+    [Fact]
+    public async Task ResolverThrow_DegradesToNullSource_TheSessionIsNeverDropped()
+    {
+        // PLEX-ARCHITECTURE §3.1 (observer obligation 1): a resolver that THROWS must
+        // degrade to a null source with a log — never drop the session. Fail-to-silence,
+        // not fail-to-invisible: the track registers and the coordinator stays live.
+        Guid folderId = Guid.NewGuid();
+        using var parenting = new FakeLibraryParenting(folderId);
+        (CoordinatorWorld world, ISessionManager sessions, PlaybackObserver observer) = Build(parenting.Library);
+        world.Resolver.ThrowOnResolve = true;
+        world.Config.Current.EnabledUsers = new[] { Alice.Id.ToString() };
+        world.Config.Current.EnabledLibraries = new[] { folderId.ToString("N") };
+        using (world)
+        {
+            await observer.StartAsync(CancellationToken.None);
+
+            sessions.PlaybackStart += Raise.EventWith(new object(), Args("play-9", paused: false, 1000, folderId));
+
+            Assert.Equal(SessionPhase.Watching, world.Coordinator.GetPhase("play-9"));
+            Assert.Equal("play-9", world.Registry.GetReactionOwner());
+            Assert.Equal(1, world.Resolver.ResolveCount);
+
+            await observer.StopAsync(CancellationToken.None);
         }
     }
 }

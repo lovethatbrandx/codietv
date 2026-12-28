@@ -5,7 +5,8 @@ was read from the actual `jellyfin/jellyfin` branch `release-10.10.z` source, no
 Raw paths cited so Wave 3 can re-verify cheaply. **Exception:** §12–§14 (added at the FIX-1011
 docs sync and the 2026-11-29 library-gate capture fix) extend past 10.10 into 10.11.x and are
 sourced inline (Jellyfin EF-core refactor jellyfin#15368, live 10.11.8 hardware, and Jellyfin
-`LibraryManager`/`LinkedChildEntity` source).
+`LibraryManager`/`LinkedChildEntity` source). **§15** (added for the CodieTV-for-Plex wave) is the
+owner-placed cross-process limitation note — it is a product limitation, not a Jellyfin fact.
 
 ## 1. Plugin identity & manifest
 
@@ -243,6 +244,30 @@ full stop transition on the old track (no zombie session). Pinned by
 ("react only to picked libraries" — STRUCTURE.md / docs/WAVE3-SPEC.md) is silent on multi-library
 items; the implementation is any-of and the §2g sentence itself is an **OWNER RATIFICATION
 PENDING** item — those two files are contracts and stay untouched until the owner rules.
+
+## 15. Cross-process state surfaces — one companion process per CODE27 at a time (CodieTV for Plex)
+
+**Not Jellyfin-sourced.** Owner chose this file as the home for the documented cross-process
+limitation (PLEX-ARCHITECTURE §5, sign-off 4). This is a documented limitation, not a bug: no
+cross-process mutex exists, and none is planned for v1.
+
+The companion's device-side state lives in three in-process surfaces, none of which coordinate
+across OS processes. All three live in the shared core (`Codie.Companion.Core`) after the Plex
+extraction, but each host process holds its own instances — so running two companion hosts against
+the same CODE27 at once breaks in three independent ways:
+
+1. **`TurnLock` is per-process** — the FIFO turn lock (F9 / Q4) only serializes turns issued by
+   its own process. Two hosts running at once get **interleaved device turns**; the "one turn at a
+   time, ambient reactions skip while busy" guarantee stops holding.
+2. **`ToolIntegrationHost` executor cycle-ownership** — the executor WebSocket is governed by the
+   cycle-ownership scheme (cycleId + LiveCycle registry); **a second process's cycle can evict the
+   first process's**, leaving the older host without tool service.
+3. **`MemoryCardService` writes are per-process** — start/stop memory-card writes from two
+   processes interleave with no cross-process ordering.
+
+**Rule (owner-ratified): one companion process per CODE27 at a time** — the owner watches through
+one server at a time (the Jellyfin plugin *or* the Plex host, never both simultaneously against
+the same device).
 
 ## Corrections to send back to STRUCTURE.md
 

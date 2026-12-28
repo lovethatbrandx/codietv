@@ -1,7 +1,8 @@
 using Jellyfin.Data.Entities;
 using Jellyfin.Plugin.CodieCompanion.Api;
-using Jellyfin.Plugin.CodieCompanion.Config;
+using Codie.Companion.Core.Config;
 using Jellyfin.Plugin.CodieCompanion.Playback;
+using Codie.Companion.Core.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -56,11 +57,11 @@ public class EnabledIdGateTests
 
     private static (CoordinatorWorld World, ISessionManager Sessions, PlaybackObserver Observer) Build(
         ILibraryManager libraries,
-        Action<PluginConfiguration> configure)
+        Action<CodieSettings> configure)
     {
         var world = new CoordinatorWorld(configure);
         var sessions = Substitute.For<ISessionManager>();
-        var observer = new PlaybackObserver(sessions, libraries, world.Coordinator);
+        var observer = new PlaybackObserver(sessions, libraries, world.Resolver, world.Coordinator);
         return (world, sessions, observer);
     }
 

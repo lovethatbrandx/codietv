@@ -1,6 +1,6 @@
 using Codie.Companion.Reactions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Playback
+namespace Codie.Companion.Core.Playback
 {
     /// <summary>What happened to a playback session, as the coordinator observes it.</summary>
     public enum SessionActivity

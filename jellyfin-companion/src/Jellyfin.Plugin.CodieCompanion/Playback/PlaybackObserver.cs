@@ -1,3 +1,5 @@
+using Codie.Companion.Capture;
+using Codie.Companion.Core.Playback;
 using Jellyfin.Plugin.CodieCompanion.Api;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -14,11 +16,16 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
     /// coordinator's state machine does the rest. A plugin installed MID-PLAYBACK sees no
     /// PlaybackStart — the first progress event for an unknown session recovers it
     /// (progress args carry everything a start does).
+    /// Per PLEX-ARCHITECTURE §3.1 the observer is also the MAPPING layer of the shared
+    /// coordinator contract: it builds the <c>MediaItemInfo</c>, the item-type string and
+    /// the already-resolved <c>MediaSourceRef?</c> the coordinator takes — the coordinator
+    /// itself never sees a Jellyfin type.
     /// </summary>
     public sealed class PlaybackObserver : IHostedService
     {
         private readonly ISessionManager _sessions;
         private readonly ILibraryManager _library;
+        private readonly IMediaSourceResolver _resolver;
         private readonly WatchCoordinator _coordinator;
         private readonly ILogger<PlaybackObserver> _log;
         private readonly object _sync = new();
@@ -27,11 +34,13 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
         public PlaybackObserver(
             ISessionManager sessions,
             ILibraryManager library,
+            IMediaSourceResolver resolver,
             WatchCoordinator coordinator,
             ILogger<PlaybackObserver>? log = null)
         {
             _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
             _library = library ?? throw new ArgumentNullException(nameof(library));
+            _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
             _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
             _log = log ?? NullLogger<PlaybackObserver>.Instance;
         }
@@ -157,13 +166,32 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
 
             try
             {
+                // PLEX-ARCHITECTURE §3.1 observer obligations: the shared contract takes
+                // values, not Jellyfin entities — map first, then resolve the source, then
+                // call. A resolver that THROWS degrades to a null source (frame-less
+                // reactions, the feed and log keep ticking) — never to a dropped session:
+                // fail-to-silence, not fail-to-invisible.
+                MediaSourceRef? source;
+                try
+                {
+                    source = _resolver.Resolve(e.Item, e.MediaSourceId);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "media source resolution failed for {ItemId} — reactions run frame-less", e.Item.Id);
+                    source = null;
+                }
+
+                Codie.Companion.Reactions.MediaItemInfo mediaItem = JellyfinMediaSourceResolver.ToMediaItem(e.Item);
+
                 _coordinator.OnPlaybackStart(
-                    e.Item,
+                    mediaItem,
+                    ItemTypeName(e.Item),
                     libraryIds,
                     sessionId,
                     userId,
                     userName,
-                    e.MediaSourceId,
+                    source,
                     PositionOf(e));
             }
             catch (Exception ex)
@@ -172,6 +200,19 @@ namespace Jellyfin.Plugin.CodieCompanion.Playback
                 _log.LogError(ex, "playback start handling failed");
             }
         }
+
+        /// <summary>
+        /// The item-type gate vocabulary (moved from the coordinator, PLEX-ARCHITECTURE
+        /// §2.5): Movie → "Movies", Episode → "Episodes", else the kind name — the exact
+        /// switch the start gate and the tick recheck have always applied. The observer
+        /// computes it per event; the coordinator gates on the resulting string.
+        /// </summary>
+        internal static string ItemTypeName(BaseItem item) => item.GetBaseItemKind() switch
+        {
+            Jellyfin.Data.Enums.BaseItemKind.Movie => "Movies",
+            Jellyfin.Data.Enums.BaseItemKind.Episode => "Episodes",
+            _ => item.GetBaseItemKind().ToString(),
+        };
 
         /// <summary>PlaySessionId is the Jellyfin play-session key; a null degrades to device+item.</summary>
         private static string SessionIdOf(PlaybackProgressEventArgs e)

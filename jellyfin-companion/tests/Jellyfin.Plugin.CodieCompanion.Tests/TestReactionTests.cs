@@ -1,5 +1,5 @@
-using Jellyfin.Plugin.CodieCompanion.Playback;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Status;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -104,6 +104,33 @@ public class TestReactionTests
         await CoordinatorWorld.EventuallyAsync(() => world.Status.Snapshot().LastTest?.State == "success");
         Assert.Equal("done", world.Status.Snapshot().LastReaction?.TurnState);
         Assert.Equal("test-line", world.Status.Snapshot().LastReaction?.Text);
+    }
+
+    [Fact]
+    public async Task TextDiagnostic_SendsTheExactJellyfinSentence()
+    {
+        // PLEX-ARCHITECTURE §3.2: the coordinator takes the prompt as a REQUIRED ctor
+        // param (no host-branded string in Core) and the plugin injects the byte-identical
+        // pre-extraction sentence — pinned here end-to-end, from the Registrator constant
+        // to the actual chat-turn request body.
+        using CoordinatorWorld world = new(paired: true);
+        MakeReachable(world);
+        RespondWithTurn(world);
+
+        WatchCoordinator.TestVerdict verdict = await world.Coordinator
+            .StartTestReactionAsync(world.Clock.UtcNow, CancellationToken.None);
+
+        Assert.True(verdict.Accepted);
+        await CoordinatorWorld.EventuallyAsync(() => world.Status.Snapshot().LastTest?.State == "success");
+
+        Assert.Equal(
+            "Test message from your Jellyfin server: reply with one short sentence confirming you received this.",
+            Registrator.DiagnosticPrompt);
+
+        (string Method, string Uri, string Body) turn = Assert.Single(
+            world.Http.Requests,
+            r => r.Method == "POST" && r.Uri.Contains("/data/user/chat/turns", StringComparison.Ordinal));
+        Assert.Contains(Registrator.DiagnosticPrompt, turn.Body, StringComparison.Ordinal);
     }
 
     [Fact]

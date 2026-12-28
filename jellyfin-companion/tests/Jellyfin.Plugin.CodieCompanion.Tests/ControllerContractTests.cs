@@ -1,11 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Jellyfin.Plugin.CodieCompanion.Api;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
-using Jellyfin.Plugin.CodieCompanion.Playback;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Status;
+using Codie.Companion.Core.Api;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
+using Codie.Companion.Core.Playback;
+using Codie.Companion.Core.Reactions;
+using Codie.Companion.Core.Status;
 using Jellyfin.Data.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
@@ -28,9 +29,9 @@ public class ControllerContractTests
 {
     private sealed class ThrowingConfigSource : IConfigSource
     {
-        public PluginConfiguration Current => throw new InvalidOperationException("canned config failure");
+        public CodieSettings Current => throw new InvalidOperationException("canned config failure");
 
-        public void Save(PluginConfiguration configuration) => throw new NotSupportedException();
+        public void Save(CodieSettings configuration) => throw new NotSupportedException();
 
         public event EventHandler? Changed
         {
@@ -41,11 +42,11 @@ public class ControllerContractTests
 
     private sealed class ControllerWorld : IDisposable
     {
-        public ControllerWorld(Action<PluginConfiguration>? configure = null, bool paired = false, IConfigSource? configOverride = null)
+        public ControllerWorld(Action<CodieSettings>? configure = null, bool paired = false, IConfigSource? configOverride = null)
         {
             Config = new FakeConfigSource
             {
-                Current = new PluginConfiguration
+                Current = new CodieSettings
                 {
                     DeviceBaseUrl = paired ? "http://127.0.0.1:8081" : string.Empty,
                     LocalSecret = paired ? "secret" : string.Empty,
@@ -82,7 +83,7 @@ public class ControllerContractTests
                 Feed,
                 Gate,
                 new ConfigCadencePolicy(() => ActiveConfig.Current),
-                Resolver,
+                Registrator.DiagnosticPrompt,
                 Lock,
                 Factory,
                 Clock);
@@ -105,20 +106,28 @@ public class ControllerContractTests
                 new CultureDto("ja-JP", "Japanese", "ja", new[] { "jpn" }),
             });
 
-            Controller = new CodieApiController(
+            // §3.4: the controller is a pure translator over the SHARED services — the
+            // same CompanionActions/OptionsService a Plex route would construct.
+            Actions = new CompanionActions(
                 Pairing,
                 Status,
                 ActiveConfig,
                 Coordinator,
-                Library,
-                UserManager,
-                Localization,
-                NullLogger<CodieApiController>.Instance);
+                NullLogger<CompanionActions>.Instance);
+            Options = new OptionsService(
+                new JellyfinOptionsCatalog(Library, UserManager, Localization),
+                ActiveConfig,
+                NullLogger<OptionsService>.Instance);
+            Controller = new CodieApiController(Actions, Options);
         }
 
         public FakeConfigSource Config { get; }
 
         public IConfigSource ActiveConfig { get; }
+
+        public CompanionActions Actions { get; }
+
+        public OptionsService Options { get; }
 
         public CannedDeviceHandler Http { get; }
 
@@ -523,5 +532,200 @@ public class ControllerContractTests
         Assert.Contains("errCode", json);
         Assert.DoesNotContain("error", json);
         Assert.DoesNotContain("integrationId", json);
+    }
+
+    /* ---------------- service level (PLEX-ARCHITECTURE §3.4) ----------------
+     * The SAME assertions against CompanionActions directly — no controller in the
+     * path — so the Plex routes inherit every pin for free. */
+
+    [Fact]
+    public void Service_Discover_IsAlways500Json_NeverAnEmptyList()
+    {
+        using var world = new ControllerWorld();
+
+        ApiResult result = world.Actions.Discover();
+
+        Assert.Equal(500, result.StatusCode);
+        string json = JsonOf(result.Body);
+        Assert.StartsWith("{", json); // never []
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task Service_Status_Is200FullObject_NeverErrCode()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.Http.Respond("GET", "/data/user/system", "{\"success\":true,\"data\":{\"user_id\":\"u1\",\"username\":\"alice\",\"capabilities\":{\"retention\":true,\"tool_integrations\":true},\"ai_language\":\"en\"}}");
+
+        ApiResult result = await world.Actions.StatusAsync(CancellationToken.None);
+
+        Assert.Equal(200, result.StatusCode);
+        var body = Assert.IsType<StatusResponse>(result.Body);
+        Assert.True(body.Paired);
+        Assert.Equal("ok", body.Gate);
+        Assert.DoesNotContain("errCode", JsonOf(result.Body));
+    }
+
+    [Fact]
+    public async Task Service_Status_WhenItThrows_Is500JsonError()
+    {
+        using var world = new ControllerWorld(configOverride: new ThrowingConfigSource());
+
+        ApiResult result = await world.Actions.StatusAsync(CancellationToken.None);
+
+        Assert.Equal(500, result.StatusCode);
+        var body = Assert.IsType<ActionErrorResponse>(result.Body);
+        Assert.Equal("status unavailable", body.Error);
+        Assert.Null(body.ErrCode);
+    }
+
+    [Fact]
+    public async Task Service_Status_ACancelledRequest_Is499Json()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.Http.Respond("GET", "/data/user/system", "{\"success\":true,\"data\":{\"user_id\":\"u1\",\"username\":\"alice\",\"capabilities\":{},\"ai_language\":\"en\"}}");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        ApiResult result = await world.Actions.StatusAsync(cancelled.Token);
+
+        Assert.Equal(499, result.StatusCode);
+        var body = Assert.IsType<ActionErrorResponse>(result.Body);
+        Assert.Equal("request aborted", body.Error);
+    }
+
+    [Fact]
+    public async Task Service_PairBegin_WithoutAnAddress_Is200WithErrCode()
+    {
+        using var world = new ControllerWorld();
+
+        ApiResult result = await world.Actions.PairBeginAsync(null, CancellationToken.None);
+
+        Assert.Equal(200, result.StatusCode);
+        var body = Assert.IsType<PairResponse>(result.Body);
+        Assert.False(body.Ok);
+        Assert.Equal("unreachable", body.ErrCode);
+        Assert.DoesNotContain("errKind", JsonOf(result.Body)); // two vocabularies, never merged
+    }
+
+    [Fact]
+    public async Task Service_PairBegin_WhenTheConfigReadThrows_Is500JsonErrCode()
+    {
+        using var world = new ControllerWorld(configOverride: new ThrowingConfigSource());
+
+        ApiResult result = await world.Actions.PairBeginAsync("http://x", CancellationToken.None);
+
+        Assert.Equal(500, result.StatusCode);
+        var body = Assert.IsType<ActionErrorResponse>(result.Body);
+        Assert.Equal("other", body.ErrCode);
+    }
+
+    [Fact]
+    public async Task Service_PairBegin_ACancelledRequest_Is499Json()
+    {
+        using var world = new ControllerWorld(paired: true);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        ApiResult result = await world.Actions.PairBeginAsync("http://codie.local:8081", cancelled.Token);
+
+        Assert.Equal(499, result.StatusCode);
+        var body = Assert.IsType<ActionErrorResponse>(result.Body);
+        Assert.Equal("other", body.ErrCode);
+    }
+
+    [Fact]
+    public async Task Service_Unpair_CleanupFailure_Is502WithErrCode()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.Http.Fail("DELETE", "/tool-integrations/");
+
+        ApiResult result = await world.Actions.UnpairAsync(CancellationToken.None);
+
+        Assert.Equal(502, result.StatusCode);
+        var body = Assert.IsType<ActionErrorResponse>(result.Body);
+        Assert.Equal("unreachable", body.ErrCode);
+        Assert.True(world.Config.Current.IsPaired, "pairing kept when cleanup failed");
+    }
+
+    [Fact]
+    public async Task Service_TestReaction_WhenNotPaired_Is400WithErrKindOnly()
+    {
+        using var world = new ControllerWorld();
+
+        ApiResult result = await world.Actions.TestReactionAsync(CancellationToken.None);
+
+        Assert.Equal(400, result.StatusCode); // ErrKindStatus default (§0b map)
+        var body = Assert.IsType<TestRejectionResponse>(result.Body);
+        Assert.Equal("other", body.ErrKind);
+        string json = JsonOf(body);
+        Assert.Contains("errKind", json);
+        Assert.DoesNotContain("errCode", json);
+    }
+
+    [Fact]
+    public async Task Service_TestReaction_WhenUnreachable_Is502WithErrKindNetwork()
+    {
+        using var world = new ControllerWorld(paired: true); // Reachable starts false
+
+        ApiResult result = await world.Actions.TestReactionAsync(CancellationToken.None);
+
+        Assert.Equal(502, result.StatusCode); // network → 502 (§0b map)
+        var body = Assert.IsType<TestRejectionResponse>(result.Body);
+        Assert.Equal("network", body.ErrKind);
+    }
+
+    [Fact]
+    public async Task Service_TestReaction_WhenTheDeviceIsBusy_Is409WithErrKindDeviceBusy()
+    {
+        using var world = new ControllerWorld(paired: true, configure: cfg =>
+        {
+            cfg.AmbientIntervalSeconds = 600; // keep ambient out of the way
+        });
+        world.Http
+            .Respond("GET", "/data/user/slot", "{\"success\":true,\"data\":{\"slot_number\":1}}")
+            .Respond("POST", "/data/user/chat/turns", "{\"success\":true,\"data\":{\"turn_id\":\"t-9\",\"state\":\"queued\"}}")
+            .Respond("GET", "/data/user/chat/turns/t-9", "{\"success\":true,\"data\":{\"turn_id\":\"t-9\",\"state\":\"completed\",\"assistant_text\":\"hi\"}}");
+        world.Status.ReportReachability(true);
+        world.Status.ReportPairing(true, null, "ok", null);
+        world.Gate.Verdict = Codie.Companion.Reactions.DeviceGateVerdict.Busy; // engine pre-check (§3.3)
+
+        // A tracked playback session (empty Enabled* = NONE, so pre-select first).
+        world.Config.Current.EnabledUsers = new[] { "user-1" };
+        world.Config.Current.EnabledLibraries = new[] { "lib-1" };
+        world.Coordinator.OnPlaybackStart(
+            new Codie.Companion.Reactions.MediaItemInfo { Id = "m1", Title = "Test Movie", Year = 1982 },
+            "Movies",
+            new[] { "lib-1" },
+            "s1",
+            "user-1",
+            "Alex",
+            new Codie.Companion.Capture.MediaSourceRef { Path = "/media/Test Movie.mkv", Container = "mkv" },
+            TimeSpan.FromMinutes(10));
+
+        ApiResult result = await world.Actions.TestReactionAsync(CancellationToken.None);
+
+        Assert.Equal(409, result.StatusCode); // device-busy → 409 (§0b map)
+        var body = Assert.IsType<TestRejectionResponse>(result.Body);
+        Assert.Equal("device-busy", body.ErrKind);
+    }
+
+    [Fact]
+    public async Task Service_TestReaction_WhenAccepted_Is200Ok()
+    {
+        using var world = new ControllerWorld(paired: true);
+        world.Http
+            .Respond("GET", "/data/user/slot", "{\"success\":true,\"data\":{\"slot_number\":1}}")
+            .Respond("POST", "/data/user/chat/turns", "{\"success\":true,\"data\":{\"turn_id\":\"t-9\",\"state\":\"queued\"}}")
+            .Respond("GET", "/data/user/chat/turns/t-9", "{\"success\":true,\"data\":{\"turn_id\":\"t-9\",\"state\":\"completed\",\"assistant_text\":\"hi there\"}}");
+        world.Status.ReportReachability(true);
+        world.Status.ReportPairing(true, null, "ok", null);
+
+        ApiResult result = await world.Actions.TestReactionAsync(CancellationToken.None);
+
+        Assert.Equal(200, result.StatusCode);
+        Assert.True(Assert.IsType<TestAcceptedResponse>(result.Body).Ok);
+        await CoordinatorWorld.EventuallyAsync(() => world.Status.Snapshot().LastTest?.State == "success");
     }
 }

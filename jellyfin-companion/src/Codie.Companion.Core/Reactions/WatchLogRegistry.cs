@@ -1,6 +1,6 @@
 using Codie.Companion.Reactions;
 
-namespace Jellyfin.Plugin.CodieCompanion.Reactions
+namespace Codie.Companion.Core.Reactions
 {
     /// <summary>
     /// Owns the per-session <see cref="IWatchLog"/> collection (WAVE3-SPEC §1.2 / §2a).

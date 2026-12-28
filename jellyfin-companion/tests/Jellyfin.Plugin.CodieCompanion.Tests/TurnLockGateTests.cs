@@ -1,6 +1,6 @@
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Config;
-using Jellyfin.Plugin.CodieCompanion.Device;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;
@@ -17,7 +17,7 @@ public class TurnLockGateTests
     {
         var config = new FakeConfigSource
         {
-            Current = new PluginConfiguration
+            Current = new CodieSettings
             {
                 DeviceBaseUrl = "http://127.0.0.1:8081",
                 LocalSecret = "secret",

@@ -1,6 +1,6 @@
 using Codie.Code27.Http;
 
-namespace Jellyfin.Plugin.CodieCompanion.Status
+namespace Codie.Companion.Core.Status
 {
     /// <summary>Device identity as the status face shows it (CONFIG-UI-SPEC §11 device row).</summary>
     public sealed record DeviceStatusInfo(

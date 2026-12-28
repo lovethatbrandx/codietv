@@ -11,8 +11,9 @@
 #           embed markers; a drifted copy dies here, before any zip exists.
 # A staging failure (missing build output) also produces no zip.
 #
-# Deterministic structure: the zip always contains exactly the five entries
+# Deterministic structure: the zip always contains exactly the six entries
 #   CodieCompanion\Jellyfin.Plugin.CodieCompanion.dll
+#   CodieCompanion\Codie.Companion.Core.dll
 #   CodieCompanion\Codie.Code27.dll
 #   CodieCompanion\Codie.Companion.Capture.dll
 #   CodieCompanion\Codie.Companion.Reactions.dll
@@ -33,6 +34,7 @@ $outDir   = Join-Path $repoRoot 'src\Jellyfin.Plugin.CodieCompanion\bin\Debug\ne
 
 $payload = @(
     'Jellyfin.Plugin.CodieCompanion.dll',
+    'Codie.Companion.Core.dll',
     'Codie.Code27.dll',
     'Codie.Companion.Capture.dll',
     'Codie.Companion.Reactions.dll',
@@ -82,7 +84,7 @@ if ($stagedMeta.guid -ne $pluginGuid) {
     Fail "staged meta.json guid '$($stagedMeta.guid)' != csproj PluginGuid '$pluginGuid' - no zip produced."
 }
 
-# --- Zip: exactly one CodieCompanion\ root folder, five entries --------------------
+# --- Zip: exactly one CodieCompanion\ root folder, six entries --------------------
 Compress-Archive -Path $stage -DestinationPath $zip -Force
 
 # --- Verify what was actually written ---------------------------------------------
@@ -98,7 +100,7 @@ $expected = @($payload | ForEach-Object { "CodieCompanion/$_" } | Sort-Object)
 $diff = Compare-Object $expected $actual
 if ($diff) {
     Remove-Item $zip -Force
-    Fail "zip layout mismatch (expected 5 entries under CodieCompanion\): $(($actual) -join ', ') - zip removed."
+    Fail "zip layout mismatch (expected 6 entries under CodieCompanion\): $(($actual) -join ', ') - zip removed."
 }
 
 Write-Host "pack: OK -> $zip" -ForegroundColor Green

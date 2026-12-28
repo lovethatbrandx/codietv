@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Codie.Companion.Core</RootNamespace>
+    <AssemblyName>Codie.Companion.Core</AssemblyName>
+    <Description>Shared Jellyfin-free core: watch coordinator, device services, config schema, status and API contracts (PLEX-ARCHITECTURE §1). No Jellyfin packages, no plugin GUID copy — both hosts reference this, never each other.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Hosting/Logging only: IHostedService + ILogger seams the shared services use.
+         Deliberately NOT the ASP.NET shared framework — this assembly must stay
+         host-agnostic (a Plex zip must never carry a Jellyfin/ASP.NET artifact). -->
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Codie.Code27\Codie.Code27.csproj" />
+    <ProjectReference Include="..\Codie.Companion.Capture\Codie.Companion.Capture.csproj" />
+    <ProjectReference Include="..\Codie.Companion.Reactions\Codie.Companion.Reactions.csproj" />
+  </ItemGroup>
+
+</Project>

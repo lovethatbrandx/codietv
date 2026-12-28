@@ -1,5 +1,5 @@
 using Codie.Companion.Reactions;
-using Jellyfin.Plugin.CodieCompanion.Reactions;
+using Codie.Companion.Core.Reactions;
 using Xunit;
 
 namespace Jellyfin.Plugin.CodieCompanion.Tests;

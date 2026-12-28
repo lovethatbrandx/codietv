@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
-using Jellyfin.Plugin.CodieCompanion.Device;
+using Codie.Companion.Core.Config;
+using Codie.Companion.Core.Device;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -73,7 +74,9 @@ namespace Jellyfin.Plugin.CodieCompanion
         {
             try
             {
-                PluginConfiguration configuration = Configuration;
+                // The shared schema is one hop behind the Jellyfin wrapper (PLEX-ARCHITECTURE
+                // §3.3): read every uninstall gate through configuration.Settings.
+                CodieSettings configuration = Configuration.Settings;
                 if (configuration.IsPaired
                     && !string.IsNullOrWhiteSpace(configuration.DeviceBaseUrl)
                     && !string.IsNullOrWhiteSpace(configuration.IntegrationId))
