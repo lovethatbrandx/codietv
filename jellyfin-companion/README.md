@@ -37,7 +37,7 @@ and two BIGHEAD user-test bounce loops (**SHIP** on round 2 for config-ui;
 dotnet build Codie.Companion.sln    # 0 warnings / 0 errors
 dotnet test  Codie.Companion.sln    # 608 passed
 .\pack.ps1                          # release artifact: build → test → stage → GUID-verify →
-                                    # pack → verify → dist\CodieCompanion-0.2.2.0.zip
+                                    # pack → verify → dist\CodieCompanion-0.3.0.0.zip
 ```
 
 Run `.\pack.ps1` **before installing** — it is the release gate, and a red run leaves **no**

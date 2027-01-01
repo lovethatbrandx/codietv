@@ -78,6 +78,7 @@ them.
 
 ## Current state (update this section when it drifts)
 
+- **`main` is 0.3.0.0 (2027-01-01)** — version pins in `build.yaml`, csproj Assembly/FileVersion, and the meta.json contract test. `release/10.11` stays at 0.2.2.0 (tag `v0.2.2-jellyfin10`). Next main bump comes with the Jellyfin 12 retarget. Solution baseline: 683/683 across five test projects (`dotnet test Codie.Companion.sln`).
 - **Wave A built + Big Head SHIP 2026-12-28 — pending owner load/live verification:**
   FIX-CADENCE-SPEC wave (reaction-cadence reliability + subtitle extraction), 1 bounce round.
   Shipped: D1 transition-only cadence diagnostics (seek-reset with numbers; five blocked reasons
@@ -144,7 +145,7 @@ them.
 - **Shipped 2026-11-26:** 3-bug live-hardware wave + 1 bounce round (firmware gate probe,
   unpair characterId, catalog schema validation, executor ownership race). 567/567, pack
   green, format clean, Big Head SHIP.
-- **Remote:** `github.com/lovethatbrandx/codietube` (private). The gh fine-grained PAT
+- **Remote:** `github.com/lovethatbrandx/codietv` (private; renamed from codietube 2027-01-01, local `origin` updated). The gh fine-grained PAT
   cannot see it (selected-repos list predates the repo) — git works via Git Credential
   Manager; add the repo to the PAT's access list to use `gh` CLI on it.
 - **Pending owner decisions:** **Q4 conversation-continuity test** (owner, 2026-12-01): talk to
